@@ -457,6 +457,31 @@ def data_liturgica_do_dia() -> date:
     return d
 
 
+def _proximo_domingo(hoje: date) -> date:
+    """Próximo domingo a partir de ``hoje`` (hoje, se hoje já for domingo)."""
+    dias = (6 - hoje.weekday()) % 7  # domingo=6 … segunda=0
+    return hoje if dias == 0 else hoje + timedelta(days=dias)
+
+
+def _missas_ate_proximo_domingo(db: Session, hoje: date) -> list[Missa]:
+    """Missas concluídas no intervalo [hoje, próximo domingo], em ordem crescente.
+
+    A home nunca expõe uma missa posterior ao próximo domingo, mesmo que o
+    folheto dela já esteja pronto.
+    """
+    prox_dom = _proximo_domingo(hoje)
+    return (
+        db.query(Missa)
+        .filter(
+            Missa.data >= hoje,
+            Missa.data <= prox_dom,
+            Missa.status_processamento == "concluido",
+        )
+        .order_by(Missa.data.asc())
+        .all()
+    )
+
+
 @router.get("/missa/atual")
 def missa_atual(db: Session = Depends(get_db)):
     hoje_real = _agora_brasilia().date()
@@ -480,16 +505,15 @@ def missa_atual(db: Session = Depends(get_db)):
 def missa_proxima(db: Session = Depends(get_db)):
     """Próxima missa disponível (com folheto concluído), a partir de hoje.
 
-    Usado pelo app quando não há missa no dia: mostra 'próxima missa: <data>'.
-    Retorna {data, celebracao, categoria} ou {data: null} se nada disponível ainda.
+    Só considera missas até o próximo domingo (inclusive): a home nunca exibe
+    uma missa posterior ao próximo domingo, mesmo que o folheto dela já esteja
+    pronto. Usado pelo app quando não há missa no dia: mostra 'próxima missa:
+    <data>'. Se nada estiver publicável no intervalo [hoje, prox_dom], retorna
+    montada=False com a data do próximo domingo.
     """
     hoje = _agora_brasilia().date()
-    candidatas = (
-        db.query(Missa)
-        .filter(Missa.data >= hoje, Missa.status_processamento == "concluido")
-        .order_by(Missa.data.asc())
-        .all()
-    )
+    prox_dom = _proximo_domingo(hoje)
+    candidatas = _missas_ate_proximo_domingo(db, hoje)
     for m in candidatas:
         if missa_publicavel(m):
             return {
@@ -498,7 +522,12 @@ def missa_proxima(db: Session = Depends(get_db)):
                 "categoria": getattr(m, "categoria", None),
                 "montada": True,
             }
-    return {"data": None, "celebracao": None, "categoria": None, "montada": False}
+    return {
+        "data": prox_dom.isoformat(),
+        "celebracao": None,
+        "categoria": None,
+        "montada": False,
+    }
 
 
 @router.get("/missa/ultima-disponivel")
@@ -526,7 +555,6 @@ def missa_agenda(
     o app mostrar um card "em breve" que se atualiza sozinho quando a missa for montada.
     """
     _exigir_conta_para_acervo(usuario)
-    from datetime import timedelta
     hoje = _agora_brasilia().date()
 
     def _dump(m):
@@ -543,17 +571,18 @@ def missa_agenda(
             break
 
     proxima = None
-    for m in (db.query(Missa)
-              .filter(Missa.data >= hoje, Missa.status_processamento == "concluido")
-              .order_by(Missa.data.asc()).all()):
+    for m in _missas_ate_proximo_domingo(db, hoje):
         if missa_publicavel(m):
             proxima = {**_dump(m), "montada": True}
             break
     if proxima is None:
         # ainda não montada: próximo domingo (folheto sai sáb/dom/solenidades)
-        dias = (6 - hoje.weekday()) % 7  # weekday: seg=0 … dom=6
-        prox_dom = hoje if dias == 0 else hoje + timedelta(days=dias)
-        proxima = {"data": prox_dom.isoformat(), "celebracao": None, "categoria": None, "montada": False}
+        proxima = {
+            "data": _proximo_domingo(hoje).isoformat(),
+            "celebracao": None,
+            "categoria": None,
+            "montada": False,
+        }
 
     return {"anteriores": anteriores, "proxima": proxima}
 
