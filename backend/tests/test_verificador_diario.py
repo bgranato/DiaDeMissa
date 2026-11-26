@@ -226,6 +226,47 @@ def test_erro_de_uma_data_nao_interrompe_as_demais(env):
     assert env.estado.montar == [D_FUTURA_2.isoformat()]   # a boa foi montada
 
 
+# --- 9) edição pendente_revisao com mesmo hash é reprocessada, não ignorada ---
+def test_edicao_pendente_revisao_nao_eh_ignorada_por_hash(env):
+    """Uma edição que ficou pendente_revisao deve ser reprocessada, não ignorada,
+    quando o mesmo PDF aparece novamente. Sem isso, o endpoint /missa/proxima
+    acabaria expondo uma data mais distante (ex.: domingo seguinte em vez do próximo)."""
+    # Seeda D_FUTURA como pendente_revisao (não publicável) com hash do PDF_FAKE
+    env.seed(D_FUTURA, conferida=False, status="pendente_revisao", pdf_hash=hash_pdf(PDF_FAKE))
+    env.estado.html = _html(completas=[D_FUTURA])
+
+    ret = dp.executar_pipeline_diario()
+
+    # D_FUTURA deve ser reprocessada (não ignorada), pois não está publicável
+    assert ret["resultados"][0]["status"] != "ignorado", (
+        f"Edição pendente_revisao não deveria ser ignorada, veio: {ret['resultados'][0]}"
+    )
+    assert D_FUTURA.isoformat() in env.estado.montar, (
+        f"D_FUTURA deveria ser remontada, veio: {env.estado.montar}"
+    )
+
+
+# --- 9b) edição concluída sem prova Gauntlet completa é reprocessada, não ignorada ---
+def test_concluido_sem_prova_gauntlet_nao_eh_ignorada_por_hash(env):
+    """Uma edição já concluída mas sem prova Gauntlet completa (conferencia_publicavel
+    False) deve ser reprocessada, não ignorada, quando o mesmo PDF reaparece — para
+    dar nova chance de convergência em vez de travar a edição para sempre."""
+    # Seeda D_FUTURA como concluído com hash do PDF_FAKE mas revisao incompleta
+    # (sem contrato completo) → conferencia_publicavel == False
+    env.seed(D_FUTURA, conferida=False, status="concluido", pdf_hash=hash_pdf(PDF_FAKE))
+    env.estado.html = _html(completas=[D_FUTURA])
+
+    ret = dp.executar_pipeline_diario()
+
+    # Não deve ser ignorada: precisa de nova chance de convergência
+    assert ret["resultados"][0]["status"] != "ignorado", (
+        f"Concluída sem prova Gauntlet não deveria ser ignorada, veio: {ret['resultados'][0]}"
+    )
+    assert D_FUTURA.isoformat() in env.estado.montar, (
+        f"D_FUTURA deveria ser remontada/reprocessada, veio: {env.estado.montar}"
+    )
+
+
 # --- 6) página indisponível: erro explícito, sem exceção propagada ---
 
 def test_pagina_indisponivel_retorna_erro_download(env):

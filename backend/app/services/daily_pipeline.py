@@ -282,14 +282,22 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
     if not forcar:
         existente = db.query(MissaModel).filter(MissaModel.pdf_hash == h).first()
         if existente:
-            logger.info("PDF não alterado (hash %s). Missa id=%s já no BD.", h[:8], existente.id)
-            return {
-                "status": "ignorado",
-                "motivo": "hash inalterado",
-                "data": iso,
-                "missa_id": existente.id,
-                "hash": h,
-            }
+            # Só ignora se a missa já estiver publicada (concluido + Gauntlet completo).
+            # Se estiver pendente_revisao ou concluída sem prova completa, reprocessa
+            # para dar nova chance de convergência. Sem isso, uma edição que falhou
+            # na primeira montagem fica travada para sempre e o endpoint /missa/proxima
+            # acaba expondo uma data mais distante (ex.: domingo seguinte em vez do próximo).
+            if (existente.status_processamento == "concluido"
+                    and conferencia_publicavel(existente.revisao_json)):
+                logger.info("PDF não alterado (hash %s). Missa id=%s já publicada — pulando.", h[:8], existente.id)
+                return {
+                    "status": "ignorado",
+                    "motivo": "hash inalterado",
+                    "data": iso,
+                    "missa_id": existente.id,
+                    "hash": h,
+                }
+            logger.info("PDF não alterado (hash %s) mas missa id=%s não está publicável — reprocessando", h[:8], existente.id)
 
     # Gauntlet Loop: a montagem só pode seguir para publicação depois de uma
     # conferência independente contra este mesmo PDF.  ``processar_pdf``
