@@ -26,6 +26,7 @@ from app.pipeline.download import (
 )
 from app.services.persist_missa import persistir_missa, conferencia_publicavel
 from app.models.missa import BlocoLiturgico, Missa as MissaModel
+from app.models.usuario import Usuario
 from app.core.pipeline_version import pipeline_version
 from app.schema.missa import Missa as MissaSchema, Creditos
 
@@ -622,3 +623,44 @@ def test_execucao_reserva_mesmo_hash_ignorado_sem_chamar_llm(monkeypatch, tmp_pa
     assert ret["resultados"][0]["status"] == "ignorado", ret
     assert ret["resultados"][0]["hash"] == h
     assert montadas == [], f"montagem/LLM nao deveria ter sido chamada, foi: {montadas}"
+
+
+# =====================================================================
+# Item 4 (TAREFA 13) — destinatarios: MONITOR_EMAILS + admins do banco +
+# ADMIN_EMAIL, sem repetir endereco (dedup)
+# =====================================================================
+
+
+def test_destinatarios_monitor_emails_mais_admin_sem_duplicata(
+    monkeypatch, tmp_path
+):
+    """MONITOR_EMAILS + admin do banco com email repetido -> uniao sem duplicatas.
+
+    Espera-se exatamente a@x.com e b@y.com: o admin a@x.com ja vem na lista de
+    MONITOR_EMAILS, entao nao duplica.
+    """
+    monkeypatch.setenv("MONITOR_EMAILS", "a@x.com, b@y.com")
+    monkeypatch.delenv("MONITOR_EMAIL", raising=False)
+
+    import app.services.alerta_folheto_faltando as alerta_mod
+
+    # isola o arquivo de controle de taxa (nao escreve no diretorio real de dados)
+    monkeypatch.setattr(alerta_mod, "_caminho_controle", lambda: tmp_path / "controle.txt")
+
+    eng = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(bind=eng, tables=[Usuario.__table__])
+    Session = sessionmaker(bind=eng)
+    sess = Session()
+    try:
+        sess.add(Usuario(nome="Admin", email="a@x.com", is_admin=True))
+        sess.commit()
+    finally:
+        sess.close()
+
+    dest = alerta_mod._destinatarios(Session())
+    emails = [e for e, _ in dest]
+    assert emails == ["a@x.com", "b@y.com"], (
+        f"esperava exatamente ['a@x.com', 'b@y.com'], veio {emails}"
+    )

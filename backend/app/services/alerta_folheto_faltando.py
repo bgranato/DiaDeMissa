@@ -15,6 +15,7 @@ Limitação conhecida (fase 1): cobre DOMINGOS. Solenidades em dia de semana
 from __future__ import annotations
 
 import logging
+import os
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -65,11 +66,30 @@ def _proximo_domingo(hoje: date) -> date:
 
 
 def _destinatarios(db) -> list[tuple[str, str]]:
+    # (a) MONITOR_EMAILS — mesma leitura de app/services/monitor_llm.py
+    #     (lista separada por virgula; fallback MONITOR_EMAIL por compatibilidade).
+    #     Dedup case-insensitive preservando a ordem de chegada.
+    alvo = (os.getenv("MONITOR_EMAILS", "") or os.getenv("MONITOR_EMAIL", "")).strip()
+    vistos: set[str] = set()
+    dest: list[tuple[str, str]] = []
+    for e in alvo.split(","):
+        e = e.strip()
+        if e and e.lower() not in vistos:
+            vistos.add(e.lower())
+            dest.append((e, "monitor"))
+
+    # (b) admins do banco de dados
     admins = db.query(Usuario).filter(Usuario.is_admin.is_(True)).all()
-    dest = [(u.email, u.nome or "admin") for u in admins if u.email]
+    for u in admins:
+        if u.email and u.email.lower() not in vistos:
+            vistos.add(u.email.lower())
+            dest.append((u.email, u.nome or "admin"))
+
+    # (c) ADMIN_EMAIL opcional (via settings)
     extra = getattr(settings, "ADMIN_EMAIL", None)
-    if extra and all(extra != e for e, _ in dest):
+    if extra and extra.lower() not in vistos:
         dest.append((extra, "admin"))
+
     return dest
 
 
