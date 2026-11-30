@@ -114,7 +114,8 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
                       fonte_celular_url: str | None = None,
                       fonte_celebrante_url: str | None = None,
                       fonte_celular_tipo: str | None = None,
-                      fonte_celebrante_tipo: str | None = None) -> dict:
+                      fonte_celebrante_tipo: str | None = None,
+                      fonte_reserva: bool = False) -> dict:
     """Roda o fluxo convergente e publica conforme a conferência.
 
     Retorna {data, resultado, conferida, iteracoes, custo_usd, divergencias}.
@@ -142,20 +143,22 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
         return {"data": data_iso, "resultado": "bloqueado_sem_pdf_arquivado", "conferida": False,
                 "iteracoes": 0, "custo_usd": 0.0}
     # O contrato exige duas fontes distintas e classificadas pela página oficial.
-    # Não caímos para Assembleia, PDF genérico ou uma segunda chamada do mesmo PDF.
-    pdf_celebrante_arquivado = Path(CACHE_DIR) / "archive" / f"{data_iso}-celebrante.pdf"
-    if (
-        not pdf_celebrante_bytes
-        or not fonte_celular_url
-        or not fonte_celebrante_url
-        or fonte_celular_tipo != "celular"
-        or fonte_celebrante_tipo != "celebrante"
-        or not pdf_celebrante_arquivado.exists()
-        or hash_pdf(pdf_celebrante_arquivado.read_bytes()) != hash_pdf(pdf_celebrante_bytes)
-    ):
-        logger.error("montagem bloqueada para %s: fontes Celular/Celebrante incompletas ou não arquivadas", data_iso)
-        return {"data": data_iso, "resultado": "bloqueado_sem_fontes_oficiais", "conferida": False,
-                "iteracoes": 0, "custo_usd": 0.0}
+    # Fonte reserva (página oficial sem datas): só Celular do PDF fixo — não exige
+    # Celebrante nem validação cruzada de arquivos arquivados.
+    if not fonte_reserva:
+        pdf_celebrante_arquivado = Path(CACHE_DIR) / "archive" / f"{data_iso}-celebrante.pdf"
+        if (
+            not pdf_celebrante_bytes
+            or not fonte_celular_url
+            or not fonte_celebrante_url
+            or fonte_celular_tipo != "celular"
+            or fonte_celebrante_tipo != "celebrante"
+            or not pdf_celebrante_arquivado.exists()
+            or hash_pdf(pdf_celebrante_arquivado.read_bytes()) != hash_pdf(pdf_celebrante_bytes)
+        ):
+            logger.error("montagem bloqueada para %s: fontes Celular/Celebrante incompletas ou não arquivadas", data_iso)
+            return {"data": data_iso, "resultado": "bloqueado_sem_fontes_oficiais", "conferida": False,
+                    "iteracoes": 0, "custo_usd": 0.0}
     # FREIOS DE GASTO — nenhum processo automático gasta ilimitado. Consulta antes de
     # qualquer chamada LLM: disjuntor de crédito (402), teto/missa. Orçamento diário é
     # APENAS alerta: a montagem da missa do dia é prioridade e nunca é bloqueada por ele.
@@ -200,7 +203,8 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
     # Passo 4 pode levantar (multimodal falhou) — NÃO cai para texto: agenda retry/alerta.
     try:
         missa_pyd, meta = montar_com_conferencia(
-            pdf_bytes, texto_limpo, pdf_celebrante=pdf_celebrante_bytes, data_hint=data_iso
+            pdf_bytes, texto_limpo, pdf_celebrante=pdf_celebrante_bytes, data_hint=data_iso,
+            fonte_reserva=fonte_reserva,
         )
     except Exception as e:  # noqa: BLE001
         logger.exception("montagem multimodal falhou para %s — retry/alerta, NÃO publica", data_iso)
@@ -232,9 +236,13 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
             "contrato": meta.get("contrato", {}),
             "fontes": {
                 "principal": {"tipo": "celular", "url": fonte_celular_url, "sha256": hash_pdf(pdf_bytes)},
-                "secundaria": {"tipo": "celebrante", "url": fonte_celebrante_url,
-                                "sha256": hash_pdf(pdf_celebrante_bytes)},
+                "secundaria": (
+                    {"tipo": "celebrante", "url": fonte_celebrante_url,
+                     "sha256": hash_pdf(pdf_celebrante_bytes)}
+                    if pdf_celebrante_bytes else {"tipo": "ausente", "url": None, "sha256": None}
+                ),
                 "assembleia_foi_usada": False,
+                "fonte_reserva": fonte_reserva,
             }}
 
     if meta["conferida"]:
@@ -243,7 +251,16 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
         # independente anexado (nem notificação antecipada ao fiel).
         m = persistir_missa(db, missa_pyd, pdf_hash=hash_pdf(pdf_bytes),
                             fonte_url=fonte_celular_url, pdf_bytes=None,
-                            revisao_json={"conferencia": conf})
+                            revisao_json={"conferencia": conf},
+                            fonte_reserva=fonte_reserva)
+        if fonte_reserva:
+            # Fonte reserva: mesmo aprovada na conferência, entra como
+            # pendente_revisao para revisão humana. O admin aprova via
+            # POST /admin/missas/{data}/aprovar quando não houver divergência crítica.
+            if m.status_processamento != "pendente_revisao":
+                raise RuntimeError("fonte reserva deveria ter ficado pendente_revisao")
+            logger.info("PENDENTE_REVISAO (fonte reserva) %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)
+            return {"data": data_iso, "resultado": "pendente_revisao", **conf}
         if m.status_processamento != "concluido":
             raise RuntimeError("conferência aprovada não satisfez o gate de persistência")
         logger.info("PUBLICADA %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)
@@ -260,7 +277,8 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
     # Sem montagem boa: persiste como pendente_revisao para revisão humana.
     m = persistir_missa(db, missa_pyd, pdf_hash=hash_pdf(pdf_bytes),
                         fonte_url=fonte_celular_url, pdf_bytes=None,
-                        revisao_json={"conferencia": conf})
+                        revisao_json={"conferencia": conf},
+                        fonte_reserva=fonte_reserva)
     if m.status_processamento != "pendente_revisao":
         raise RuntimeError("montagem reprovada não foi retida pelo gate de persistência")
     _alerta(data_iso, f"Montagem NÃO convergiu ({meta['iteracoes']} iter) e não havia montagem boa. "

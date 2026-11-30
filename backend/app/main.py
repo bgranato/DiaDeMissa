@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import logging
+
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -16,6 +18,13 @@ from app.services.scheduler import iniciar_scheduler, parar_scheduler
 from app.services.pagina_publica_missa import renderizar_pagina_missa, selecionar_missa_publica
 
 Base.metadata.create_all(bind=engine)
+
+# Logging: INFO (e acima) vai para o journal do systemd (serviço diademissa-api).
+# Em produção, o systemd captura stdout/stderr e encaminha para o journal.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
 app = FastAPI(
     title=settings.APP_NAME,

@@ -55,6 +55,7 @@ def persistir_missa(
     fonte_url: Optional[str] = None,
     pdf_bytes: Optional[bytes] = None,
     revisao_json: Optional[dict] = None,
+    fonte_reserva: bool = False,
 ) -> MissaModel:
     """Upsert da missa estruturada, publicando somente com Gauntlet aprovado."""
     data = _parse_data(missa_pydantic.data)
@@ -97,8 +98,10 @@ def persistir_missa(
         pipeline_version=pipeline_version(),
         # Sem a conferência registrada, a montagem fica retida por padrão. Isso
         # fecha os caminhos legados que antes podiam publicar só por terem
-        # estruturado um PDF ou um texto de outra fonte.
-        status_processamento="concluido" if aprovada else "pendente_revisao",
+        # estruturado um PDF ou um texto de outra fonte. Fonte reserva (página
+        # oficial sem datas) entra SEMPRE como pendente_revisao, mesmo que
+        # aprovada na conferência — aguarda revisão humana antes de publicar.
+        status_processamento="pendente_revisao" if fonte_reserva else ("concluido" if aprovada else "pendente_revisao"),
         revisao_json=revisao_json,
     )
 

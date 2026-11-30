@@ -1,6 +1,7 @@
 """Verificador diário das fontes oficiais: detecta edições novas → baixa → monta → persiste."""
 from __future__ import annotations
 
+import httpx
 import logging
 import os
 import tempfile
@@ -13,11 +14,17 @@ from app.core.pipeline_version import pipeline_version
 from app.models.missa import Missa as MissaModel
 from app.pipeline.download import (
     CACHE_DIR,
+    HTTP_HEADERS,
+    PDF_URL,
+    TIMEOUT,
     baixar_fontes_oficiais,
     datas_disponiveis,
+    datas_disponiveis_ou_reserva,
     hash_pdf,
     obter_pagina_folhetos,
+    _validar_pdf,
 )
+from app.services.alerta_folheto_faltando import alertar_folheto_faltando
 from app.services.persist_missa import conferencia_publicavel, persistir_missa
 
 logger = logging.getLogger(__name__)
@@ -187,9 +194,22 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
         return {"status": "erro_download", "motivo": str(e), "hoje": hoje.isoformat(), "resultados": []}
 
     if verificador:
-        alvos = [d for d in datas_disponiveis(html) if d >= hoje]
+        alvos_pagina = datas_disponiveis(html)
+        veio_da_reserva = False
+        if not alvos_pagina:
+            # Página oficial não trouxe datas: WARNING + alerta + fonte reserva (PDF fixo)
+            logger.warning(
+                "Página de folhetos da Arquidiocese não trouxe datas — ativando fonte reserva (PDF fixo Celular)"
+            )
+            alertar_folheto_faltando()
+            alvos_reserva = datas_disponiveis_ou_reserva(html)
+            if alvos_reserva:
+                alvos_pagina = alvos_reserva
+                veio_da_reserva = True
+        alvos = [d for d in alvos_pagina if d >= hoje]
     else:
         alvos = [data_referencia]
+        veio_da_reserva = False
     if not alvos:
         logger.info("Nenhuma edição nova nas fontes oficiais (hoje=%s) — sem download, sem LLM.", hoje)
         return {
@@ -206,7 +226,9 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
         baixou = False
         for data_alvo in alvos:
             try:
-                resultado = _processar_edicao(db, data_alvo, html, forcar=forcar, verificador=verificador)
+                resultado = _processar_edicao(
+                db, data_alvo, html, forcar=forcar, verificador=verificador, fonte_reserva=veio_da_reserva
+            )
             except Exception as e:
                 logger.exception("Falha ao processar edição %s", data_alvo)
                 db.rollback()
@@ -234,8 +256,13 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
         db.close()
 
 
-def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificador: bool) -> dict:
-    """Baixa, arquiva e monta uma edição. Uma falha aqui não zera as demais."""
+def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificador: bool,
+                      fonte_reserva: bool = False) -> dict:
+    """Baixa, arquiva e monta uma edição. Uma falha aqui não zera as demais.
+
+    Quando fonte_reserva=True (página oficial sem datas), usa o PDF fixo Celular
+    como única fonte — sem Celebrante, sem validação cruzada de arquivos.
+    """
     iso = data_alvo.isoformat()
 
     # PULO barato (só modo verificador): montagem concluída + Gauntlet completo
@@ -256,11 +283,26 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
                 "missa_id": publicada.id,
             }
 
-    try:
-        fonte_celular, conteudo, fonte_celebrante, conteudo_celebrante = baixar_fontes_oficiais(data_alvo, html=html)
-    except Exception as e:
-        logger.exception("Falha no download das fontes oficiais Celular/Celebrante (%s)", iso)
-        return {"status": "erro_download", "motivo": str(e), "data": iso}
+    if fonte_reserva:
+        # Fonte reserva: baixar o PDF fixo Celular diretamente (sem Celebrante).
+        try:
+            with httpx.Client(timeout=httpx.Timeout(TIMEOUT), follow_redirects=True, headers=HTTP_HEADERS) as client:
+                resposta = client.get(PDF_URL)
+                resposta.raise_for_status()
+                conteudo = resposta.content
+        except Exception as e:
+            logger.exception("Falha ao baixar PDF fixo da fonte reserva (%s)", iso)
+            return {"status": "erro_download", "motivo": str(e), "data": iso}
+        _validar_pdf(conteudo, "Celular")
+        fonte_celular = None  # não vem da página oficial
+        fonte_celebrante = None
+        conteudo_celebrante = None
+    else:
+        try:
+            fonte_celular, conteudo, fonte_celebrante, conteudo_celebrante = baixar_fontes_oficiais(data_alvo, html=html)
+        except Exception as e:
+            logger.exception("Falha no download das fontes oficiais Celular/Celebrante (%s)", iso)
+            return {"status": "erro_download", "motivo": str(e), "data": iso}
 
     h = hash_pdf(conteudo)
     # O PDF arquivado é a referência auditável do Gauntlet. Sem conseguir
@@ -274,7 +316,8 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
         archive_dir = CACHE_DIR / "archive"
         archive_dir.mkdir(parents=True, exist_ok=True)
         (archive_dir / f"{iso}.pdf").write_bytes(conteudo)
-        (archive_dir / f"{iso}-celebrante.pdf").write_bytes(conteudo_celebrante)
+        if not fonte_reserva:
+            (archive_dir / f"{iso}-celebrante.pdf").write_bytes(conteudo_celebrante)
     except (OSError, PermissionError) as e:
         logger.error("PDF não pôde ser arquivado em %s (%s) — publicação bloqueada", CACHE_DIR, e)
         return {"status": "erro_arquivamento", "motivo": str(e), "data": iso, "hash": h}
@@ -312,10 +355,11 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
         resultado = montar_e_publicar(
             db, iso, conteudo, texto_limpo,
             pdf_celebrante_bytes=conteudo_celebrante,
-            fonte_celular_url=fonte_celular.url,
-            fonte_celebrante_url=fonte_celebrante.url,
-            fonte_celular_tipo=fonte_celular.tipo,
-            fonte_celebrante_tipo=fonte_celebrante.tipo,
+            fonte_celular_url=(fonte_celular.url if fonte_celular else None),
+            fonte_celebrante_url=(fonte_celebrante.url if fonte_celebrante else None),
+            fonte_celular_tipo=(fonte_celular.tipo if fonte_celular else None),
+            fonte_celebrante_tipo=(fonte_celebrante.tipo if fonte_celebrante else None),
+            fonte_reserva=fonte_reserva,
         )
         if resultado.get("resultado") != "publicada":
             return {

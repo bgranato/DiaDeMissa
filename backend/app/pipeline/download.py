@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import unicodedata
@@ -10,7 +11,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin
 
+import fitz
 import httpx
+
+logger = logging.getLogger(__name__)
 
 # A URL fixa abaixo é mantida apenas por compatibilidade com instalações antigas.
 # A montagem produtiva não a usa: a página oficial de folhetos informa qual é a
@@ -203,3 +207,82 @@ def obter_pdf() -> bytes:
 
 def hash_pdf(conteudo: bytes) -> str:
     return hashlib.sha256(conteudo).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Fonte reserva: PDF fixo (edição Celular) quando a página oficial não traz datas
+# ---------------------------------------------------------------------------
+
+_MESES_PT = {
+    "janeiro": 1, "fevereiro": 2, "março": 3, "abril": 4, "maio": 5, "junho": 6,
+    "julho": 7, "agosto": 8, "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
+}
+
+
+def _mes_por_nome(nome: str) -> int:
+    chave = nome.strip().lower()
+    if chave not in _MESES_PT:
+        raise ValueError(f"mês não reconhecido: {nome!r}")
+    return _MESES_PT[chave]
+
+
+def _data_da_reserva_pdf() -> date | None:
+    """Baixa o PDF fixo da edição Celular e extrai a data da capa.
+
+    Retorna a data somente se for >= hoje. Em qualquer falha (rede, leitura,
+    regex ausente, data passada), retorna None e registra WARNING.
+    """
+    try:
+        with httpx.Client(timeout=httpx.Timeout(TIMEOUT), follow_redirects=True, headers=HTTP_HEADERS) as client:
+            resposta = client.get(PDF_URL)
+            resposta.raise_for_status()
+            conteudo = resposta.content
+    except Exception as e:
+        logger.warning("Fonte reserva (PDF fixo) indisponível (%s): %s", PDF_URL, e)
+        return None
+
+    try:
+        doc = fitz.open(stream=conteudo, filetype="pdf")
+        texto_capa = doc[0].get_text() if doc.page_count > 0 else ""
+        doc.close()
+    except Exception as e:
+        logger.warning("Não foi possível ler a capa do PDF reserva (%s): %s", PDF_URL, e)
+        return None
+
+    encontrado = re.search(r"(\d{1,2}) de ([A-Za-zç]+) de (\d{4})", texto_capa)
+    if not encontrado:
+        logger.warning("Data não encontrada na capa do PDF reserva (%s)", PDF_URL)
+        return None
+
+    dia_str, mes_nome, ano_str = encontrado.groups()
+    try:
+        mes = _mes_por_nome(mes_nome)
+        data = date(int(ano_str), mes, int(dia_str))
+    except (ValueError, KeyError) as e:
+        logger.warning("Data inválida na capa do PDF reserva (%s): %s", PDF_URL, e)
+        return None
+
+    hoje = date.today()
+    if data < hoje:
+        logger.info("Data do PDF reserva (%s) é anterior a hoje (%s) — ignorada", data.isoformat(), hoje.isoformat())
+        return None
+
+    logger.warning(
+        "Página de folhetos sem datas — fonte reserva PDF (%s) → data da capa %s",
+        PDF_URL, data.isoformat(),
+    )
+    return data
+
+
+def datas_disponiveis_ou_reserva(html: str) -> list[date]:
+    """Datas da página oficial; se vazia, tenta a fonte reserva (PDF fixo Celular).
+
+    A fonte reserva só vale para datas >= hoje. Quando a página não trouxer datas,
+    o chamador (daily_pipeline) deve logar WARNING e disparar
+    alertar_folheto_faltando().
+    """
+    datas = datas_disponiveis(html)
+    if datas:
+        return datas
+    data_reserva = _data_da_reserva_pdf()
+    return [data_reserva] if data_reserva else []

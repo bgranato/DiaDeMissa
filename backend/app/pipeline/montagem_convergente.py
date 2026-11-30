@@ -591,14 +591,19 @@ def _corrigir(pdf_bytes: bytes, texto_limpo: str, mapa: dict, missa: Missa,
 
 def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
                            pdf_celebrante: bytes | None = None,
-                           data_hint: Optional[str] = None) -> tuple[Missa, dict]:
+                           data_hint: Optional[str] = None,
+                           fonte_reserva: bool = False) -> tuple[Missa, dict]:
     """Orquestra os passos 3–6. Retorna (missa, meta).
 
     meta = {conferida:bool, iteracoes:int, divergencias_restantes:[...], mapa:{...}, contrato:{...}}
     RAISE se a montagem multimodal falhar (passo 4) — o chamador agenda retry/alerta;
     NUNCA cai para texto puro aqui.
+
+    Quando fonte_reserva=True (página oficial sem datas, PDF fixo Celular),
+    a ausência de Celebrante não bloqueia: a montagem segue com uma fonte só
+    e a conferência secundária do Celebrante é pulada.
     """
-    if not pdf_celebrante:
+    if not pdf_celebrante and not fonte_reserva:
         raise ConferenciaIndisponivel(
             "PDF oficial versão Celebrante ausente; não há conferência secundária para publicar"
         )
@@ -607,17 +612,15 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
 
     iteracoes = 0
     divergencias: list[dict] = []
-    # REVALIDAÇÃO OBRIGATÓRIA (regressão 07/10): o laço só sai DEPOIS de um
-    # check do estado final. Antes, o ``for`` consumia as iterações e retornava
-    # com a lista do check ANTERIOR à última correção — uma montagem já corrigida
-    # era registrada como pendente (veredito defasado). O ``divergencias`` usado
-    # no veredito é sempre o de um check executado sobre a missa atual.
     while True:
         estruturais = checar_estrutural_vs_mapa(missa, mapa)      # passo 5 (vs mapa)
         textuais = checar_texto_liturgico_vs_fonte(texto_limpo, missa)
         cobertura = checar_cobertura_palavra_a_palavra(texto_limpo, missa)
         visuais = conferir(pdf_bytes, missa)                      # passo 6 (Celular)
-        celebrante = conferir_celebrante(pdf_celebrante, missa)  # segunda crítica independente
+        if fonte_reserva:
+            celebrante: list[dict] = []
+        else:
+            celebrante = conferir_celebrante(pdf_celebrante, missa)  # segunda crítica independente
         divergencias = estruturais + textuais + cobertura + visuais + celebrante
         # O conferente recebe a instrução de devolver somente divergências litúrgicas.
         # Por isso nenhuma delas é "aceitável": conteúdo/hierarquia só convergem quando
@@ -628,7 +631,7 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
             return missa, {"conferida": True, "iteracoes": iteracoes,
                            "divergencias_restantes": divergencias, "mapa": mapa,
                            "contrato": _contrato_gauntlet(),
-                           "fontes": {"principal": "celular", "secundaria": "celebrante"}}
+                           "fontes": {"principal": "celular", "secundaria": "celebrante" if not fonte_reserva else "ausente_fonte_reserva"}}
         if iteracoes >= MAX_ITER_CONFERENCIA:
             # Limite de correções atingido: ``divergencias`` acima é o check do
             # estado FINAL (pós-última correção) — nunca um veredito defasado.
@@ -648,4 +651,4 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
     return missa, {"conferida": False, "iteracoes": iteracoes,
                    "divergencias_restantes": divergencias, "mapa": mapa,
                    "contrato": _contrato_gauntlet(),
-                   "fontes": {"principal": "celular", "secundaria": "celebrante"}}
+                   "fontes": {"principal": "celular", "secundaria": "celebrante" if not fonte_reserva else "ausente_fonte_reserva"}}
