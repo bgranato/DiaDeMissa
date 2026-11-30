@@ -391,3 +391,234 @@ def test_executar_pipeline_diario_pagina_sem_datas_warning_e_alerta(monkeypatch,
     )
     assert len(ret["resultados"]) >= 1, f"esperava resultados, veio: {ret}"
     assert ret["resultados"][0]["data"] == D_FUTURA.isoformat()
+
+
+# =====================================================================
+# Item 2 (TAREFA 9) — no maximo UM alerta por dia quando a pagina esta vazia
+# =====================================================================
+
+class _FakeMissa:
+    """Missa falsa so para indicar existencia (usado no _FakeDB)."""
+
+    def __init__(self, status_processamento):
+        self.status_processamento = status_processamento
+
+
+class _FakeQuery:
+    def __init__(self, resultado):
+        self._resultado = resultado
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def first(self):
+        return self._resultado
+
+
+class _FakeDB:
+    """Banco falso que devolve resultados diferentes por chamada de query.
+
+    Usado em: 1a query = missa concluida do domingo, 2a query = fonte reserva.
+    """
+
+    def __init__(self, resultados):
+        self._resultados = list(resultados)
+        self._chamadas = 0
+
+    def query(self, model):
+        self._chamadas += 1
+        idx = self._chamadas - 1
+        resultado = self._resultados[idx] if idx < len(self._resultados) else None
+        return _FakeQuery(resultado)
+
+    def close(self):
+        pass
+
+
+def _fixar_data(alerta_mod, hoje: date, monkeypatch):
+    class _FakeDate(date):
+        @classmethod
+        def today(cls):
+            return hoje
+
+    monkeypatch.setattr(alerta_mod, "date", _FakeDate)
+
+
+def _fixar_envio(alerta_mod, monkeypatch):
+    envios = []
+
+    def _enviar(email, assunto, html, texto):
+        envios.append((assunto, html, texto))
+        return True
+
+    monkeypatch.setattr(alerta_mod, "enviar_email", _enviar)
+    return envios
+
+
+def test_alerta_maximo_um_por_dia_mesmo_dia_um_email(monkeypatch, tmp_path):
+    """Duas execucoes no mesmo dia -> um unico e-mail (rate-limit por arquivo)."""
+    import app.services.alerta_folheto_faltando as alerta_mod
+
+    controle = tmp_path / "controle.txt"
+    monkeypatch.setattr(alerta_mod, "_caminho_controle", lambda: controle)
+
+    hoje = date(2026, 12, 6)  # domingo
+    _fixar_data(alerta_mod, hoje, monkeypatch)
+
+    envios = _fixar_envio(alerta_mod, monkeypatch)
+    monkeypatch.setattr(alerta_mod, "_destinatarios", lambda db: [("admin@paroquia.br", "Admin")])
+    # 1a query (concluido) -> None; 2a query (reserva) -> None
+    monkeypatch.setattr(alerta_mod, "SessionLocal", lambda: _FakeDB([None, None]))
+
+    r1 = alerta_mod.alertar_folheto_faltando()
+    r2 = alerta_mod.alertar_folheto_faltando()
+
+    assert r1["status"] == "alertado", r1
+    assert r2["status"] == "ja_alertado_hoje", r2
+    assert len(envios) == 1, f"esperava 1 e-mail no mesmo dia, enviados {len(envios)}"
+
+
+def test_alerta_dia_seguinte_envia_novamente(monkeypatch, tmp_path):
+    """Dia seguinte -> outro e-mail (o controle ja expirou)."""
+    import app.services.alerta_folheto_faltando as alerta_mod
+
+    controle = tmp_path / "controle.txt"
+    monkeypatch.setattr(alerta_mod, "_caminho_controle", lambda: controle)
+
+    envios = _fixar_envio(alerta_mod, monkeypatch)
+    monkeypatch.setattr(alerta_mod, "_destinatarios", lambda db: [("admin@paroquia.br", "Admin")])
+    monkeypatch.setattr(alerta_mod, "SessionLocal", lambda: _FakeDB([None, None]))
+
+    class _FakeDate(date):
+        _hoje = date(2026, 12, 6)
+
+        @classmethod
+        def today(cls):
+            return cls._hoje
+
+    monkeypatch.setattr(alerta_mod, "date", _FakeDate)
+
+    r1 = alerta_mod.alertar_folheto_faltando()
+    assert r1["status"] == "alertado", r1
+    assert len(envios) == 1
+
+    _FakeDate._hoje = date(2026, 12, 7)  # dia seguinte; controle tem 2026-12-06
+
+    _FakeDate._hoje = date(2026, 12, 7)  # dia seguinte; controle tem 2026-12-06
+    r2 = alerta_mod.alertar_folheto_faltando()
+    assert r2["status"] == "alertado", r2
+    assert len(envios) == 2, f"esperava 2 e-mails apos mudar o dia, enviados {len(envios)}"
+
+
+def test_alerta_email_informa_reserva_pendente_aguardando_aprovacao(monkeypatch, tmp_path):
+    """O e-mail diz claramente que a reserva ja montou e aguarda aprovacao do admin."""
+    import app.services.alerta_folheto_faltando as alerta_mod
+
+    controle = tmp_path / "controle.txt"
+    monkeypatch.setattr(alerta_mod, "_caminho_controle", lambda: controle)
+
+    hoje = date(2026, 12, 6)
+    _fixar_data(alerta_mod, hoje, monkeypatch)
+
+    envios = _fixar_envio(alerta_mod, monkeypatch)
+    monkeypatch.setattr(alerta_mod, "_destinatarios", lambda db: [("admin@paroquia.br", "Admin")])
+    # 1a query (concluido) -> None; 2a query (reserva) -> pendente_revisao
+    monkeypatch.setattr(
+        alerta_mod, "SessionLocal", lambda: _FakeDB([None, _FakeMissa("pendente_revisao")])
+    )
+
+    ret = alerta_mod.alertar_folheto_faltando()
+    assert ret["status"] == "alertado", ret
+
+    _assunto, html, texto = envios[0]
+    assert "fonte reserva já montou" in html, html
+    assert "pendente_revisao" in html, html
+    assert "aguarda aprovação" in html, html
+    assert "aprovação de um administrador" in html, html
+
+
+# =====================================================================
+# Item 3 (TAREFA 9) — mesma missa da reserva + mesmo hash -> ignorado, sem LLM
+# =====================================================================
+
+def test_execucao_reserva_mesmo_hash_ignorado_sem_chamar_llm(monkeypatch, tmp_path):
+    """Com a missa da reserva ja salva e o mesmo PDF (mesmo hash), a proxima
+    execucao retorna 'ignorado' e NAO chama a montagem/LLM."""
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
+    Session = sessionmaker(bind=eng)
+    monkeypatch.setattr(dp, "SessionLocal", Session)
+    monkeypatch.setattr(dp, "CACHE_DIR", tmp_path)
+    monkeypatch.setenv("AUTO_ATUALIZAR_MISSAS", "0")
+
+    conteudo_pdf = PDF_RESERVA.read_bytes()
+    h = dp.hash_pdf(conteudo_pdf)
+
+    # Seeda a missa da reserva ja existente (pendente_revisao) com o mesmo hash.
+    sess = Session()
+    try:
+        sess.add(
+            MissaModel(
+                data=D_FUTURA,
+                celebracao="Reserva",
+                fonte_pdf_url="https://www.arqrio.com.br/app/painel/amissa/amissa.pdf",
+                pdf_hash=h,
+                pipeline_version=pipeline_version(),
+                status_processamento="pendente_revisao",
+                revisao_json={
+                    "conferencia": {"conferida": True, "divergencias_restantes": []}
+                },
+            )
+        )
+        sess.commit()
+    finally:
+        sess.close()
+
+    montadas = []
+
+    def _montar(db, data_iso, pdf_bytes, texto, **kwargs):
+        montadas.append(data_iso)
+        raise AssertionError("montar_e_publicar/LLM nao deveria ser chamada para mesmo hash da reserva")
+
+    chamadas = {"alerta": 0}
+
+    def _alerta():
+        chamadas["alerta"] += 1
+        return {"status": "alertado", "domingo": D_FUTURA.isoformat()}
+
+    def _pagina():
+        return "<html><body>sem datas</body></html>"
+
+    def _datas_reserva(html):
+        return [D_FUTURA]
+
+    class _Resp:
+        content = conteudo_pdf
+
+        def raise_for_status(self):
+            pass
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            return _Resp()
+
+    monkeypatch.setattr(dp, "obter_pagina_folhetos", _pagina)
+    monkeypatch.setattr(dp, "alertar_folheto_faltando", _alerta)
+    monkeypatch.setattr(dp, "datas_disponiveis_ou_reserva", _datas_reserva)
+    monkeypatch.setattr(pc, "montar_e_publicar", _montar)
+    monkeypatch.setattr(dp.httpx, "Client", _Client)
+
+    ret = dp.executar_pipeline_diario()
+
+    assert ret["resultados"][0]["status"] == "ignorado", ret
+    assert ret["resultados"][0]["hash"] == h
+    assert montadas == [], f"montagem/LLM nao deveria ter sido chamada, foi: {montadas}"
