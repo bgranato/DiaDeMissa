@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import fitz
+import httpx
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -20,9 +22,12 @@ from app.core.database import Base
 from app.pipeline.download import (
     datas_disponiveis,
     datas_disponiveis_ou_reserva,
+    datas_disponiveis_loreto,
     _data_da_reserva_pdf,
     _mes_por_nome,
     _validar_pdf,
+    LORETO_URL,
+    PDF_URL,
 )
 from app.services.persist_missa import persistir_missa, conferencia_publicavel
 from app.models.missa import BlocoLiturgico, Missa as MissaModel
@@ -664,3 +669,199 @@ def test_destinatarios_monitor_emails_mais_admin_sem_duplicata(
     assert emails == ["a@x.com", "b@y.com"], (
         f"esperava exatamente ['a@x.com', 'b@y.com'], veio {emails}"
     )
+
+
+# =====================================================================
+# TAREFA 15 — Loreto Celular como fonte reserva (antes do PDF fixo)
+# =====================================================================
+
+FIXTURE_LORETO = Path(__file__).parent / "fixtures" / "loreto_folheto_da_missa.html"
+HOJE_FIXO = date(2026, 11, 30)
+
+
+def _html_loreto() -> str:
+    return FIXTURE_LORETO.read_text(encoding="utf-8")
+
+
+def _fixar_data_download(monkeypatch, hoje: date = HOJE_FIXO):
+    """Fixa download.date.today() para tornar os testes deterministas."""
+    class _FakeDate(date):
+        @classmethod
+        def today(cls):
+            return hoje
+    monkeypatch.setattr(download_mod, "date", _FakeDate)
+
+
+def _fabrica_client_loreto(conteudo_por_url: dict[str, bytes]):
+    """Cliente HTTP fake que devolve conteudo diferente por URL."""
+
+    class _Resp:
+        def __init__(self, conteudo: bytes):
+            self.content = conteudo
+            try:
+                self.text = conteudo.decode("utf-8")
+            except UnicodeDecodeError:
+                self.text = ""
+
+        def raise_for_status(self):
+            pass
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            if url not in conteudo_por_url:
+                raise httpx.RequestError(f"url nao mockada: {url}", request=None)
+            return _Resp(conteudo_por_url[url])
+
+    return _Client
+
+
+def test_datas_disponiveis_loreto_extrai_somente_celular_futuras(monkeypatch):
+    """So links Celular (com data dd.mm.aa) sao extraidos.
+
+    A versao Tradicional (sem 'celular' no nome) e a data passada (29.11.26)
+    ficam de fora; so datas >= hoje valem.
+    """
+    _fixar_data_download(monkeypatch)
+    datas = datas_disponiveis_loreto(_html_loreto())
+    assert datas == [
+        date(2026, 12, 6),
+        date(2026, 12, 8),
+        date(2026, 12, 13),
+        date(2026, 12, 20),
+    ], datas
+
+
+def test_datas_disponiveis_ou_reserva_loreto_antes_do_pdf_fixo(monkeypatch):
+    """Pagina oficial vazia -> usa Loreto Celular, NAO o PDF fixo da Arquidiocese."""
+    _fixar_data_download(monkeypatch)
+    conteudo_pdf = PDF_RESERVA.read_bytes()
+    monkeypatch.setattr(
+        download_mod.httpx,
+        "Client",
+        _fabrica_client_loreto(
+            {
+                LORETO_URL: _html_loreto().encode("utf-8"),
+                PDF_URL: conteudo_pdf,
+            }
+        ),
+    )
+    html_vazio = "<html><body>sem folheto aqui</body></html>"
+    datas = datas_disponiveis_ou_reserva(html_vazio)
+    assert datas == [
+        date(2026, 12, 6),
+        date(2026, 12, 8),
+        date(2026, 12, 13),
+        date(2026, 12, 20),
+    ], datas
+
+
+def test_datas_disponiveis_ou_reserva_loreto_falha_usa_pdf_fixo(monkeypatch):
+    """Loreto indisponível -> cai para o PDF fixo da Arquidiocese (como hoje)."""
+    _fixar_data_download(monkeypatch)
+    conteudo_pdf = PDF_RESERVA.read_bytes()
+    monkeypatch.setattr(
+        download_mod.httpx,
+        "Client",
+        _fabrica_client_loreto(
+            {
+                # Loreto lança exceção; apenas o PDF fixo é devolvido.
+                PDF_URL: conteudo_pdf,
+            }
+        ),
+    )
+    html_vazio = "<html><body>sem folheto aqui</body></html>"
+    datas = datas_disponiveis_ou_reserva(html_vazio)
+    assert datas == [date(2026, 12, 1)], datas
+
+
+def test_pipeline_diario_limite_duas_datas_futuras(monkeypatch, tmp_path):
+    """No máximo as 2 próximas datas futuras são processadas, a mais próxima primeiro."""
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
+    Session = sessionmaker(bind=eng)
+    monkeypatch.setattr(dp, "SessionLocal", Session)
+    monkeypatch.setattr(dp, "CACHE_DIR", tmp_path)
+    monkeypatch.setenv("AUTO_ATUALIZAR_MISSAS", "0")
+
+    datas_futuras = [HOJE + timedelta(days=i) for i in (1, 2, 3, 4, 5)]
+    montadas: list[date] = []
+
+    # PDF valido (o fitz abre o arquivo arquivado antes de chamar montar_e_publicar).
+    _doc = fitz.open()
+    _doc.new_page()
+    conteudo_pdf = _doc.write()
+    _doc.close()
+
+    def _pagina():
+        return "<html><body>sem datas</body></html>"
+
+    def _datas_reserva(html):
+        return datas_futuras
+
+    def _baixar_fontes(data_edicao, *, html=None):
+        cel = SimpleNamespace(data=data_edicao, tipo="celular", url="https://x/c.pdf", titulo="Celular")
+        cele = SimpleNamespace(data=data_edicao, tipo="celebrante", url="https://x/ce.pdf", titulo="Celebrante")
+        conteudo = f"%PDF-1.5 conteudo fake para {data_edicao.isoformat()}".encode()
+        return cel, conteudo, cele, conteudo
+
+    def _montar(db, data_iso, pdf_bytes, texto, **kwargs):
+        montadas.append(date.fromisoformat(data_iso))
+        m = MissaModel(
+            data=date.fromisoformat(data_iso),
+            celebracao="Teste",
+            fonte_pdf_url="https://x/celular.pdf",
+            pdf_hash=dp.hash_pdf(pdf_bytes),
+            pipeline_version=pipeline_version(),
+            status_processamento="pendente_revisao",
+            revisao_json={"conferencia": {"conferida": True, "divergencias_restantes": []}},
+        )
+        db.add(m)
+        db.commit()
+        return {"data": data_iso, "resultado": "pendente_revisao", "conferida": True}
+
+    class _Resp:
+        content = conteudo_pdf
+
+        def raise_for_status(self):
+            pass
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            return _Resp()
+
+    monkeypatch.setattr(dp, "obter_pagina_folhetos", _pagina)
+    monkeypatch.setattr(dp, "alertar_folheto_faltando", lambda: {"status": "alertado"})
+    monkeypatch.setattr(dp, "datas_disponiveis_ou_reserva", _datas_reserva)
+    monkeypatch.setattr(dp, "baixar_fontes_oficiais", _baixar_fontes)
+    monkeypatch.setattr(pc, "montar_e_publicar", _montar)
+    monkeypatch.setattr(dp.httpx, "Client", _Client)
+
+    ret = dp.executar_pipeline_diario()
+
+    # Limite de 2 datas: exatamente 2 resultados, a mais proxima primeiro.
+    assert len(ret["resultados"]) == 2, ret
+    assert [r["data"] for r in ret["resultados"]] == [
+        datas_futuras[0].isoformat(),
+        datas_futuras[1].isoformat(),
+    ], ret
+    # Mesmo PDF fixo para todas as datas -> mesmo hash: somente a primeira
+    # efetivamente monta; a segunda e ignorada (regra existente: mesmo hash nao remonta).
+    assert montadas == [datas_futuras[0]], montadas

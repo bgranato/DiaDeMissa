@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 # edição "Celular" e qual é a "Celebrante" de cada data.
 PDF_URL = "https://www.arqrio.com.br/app/painel/amissa/amissa.pdf"
 FOLHETOS_URL = "https://arqrio.org.br/folhetos"
+LORETO_URL = "https://www.loreto.org.br/folheto-da-missa/"
+# A versão Celular do Loreto é a primeira fonte reserva: links .pdf com "celular"
+# no nome (sem diferenciar maiusculas) e data dd.mm.aa (ano de 2 digitos) no nome.
+# A versao Tradicional do Loreto NAO e usada.
 # Cache de PDFs em path absoluto fora do diretório do app (writable, persistente,
 # imune a deploy rsync --delete e a problemas transitórios de filesystem do app).
 # Override via env DIADEMISSA_PDF_CACHE; em dev, default é ./data/pdfs (relativo).
@@ -96,6 +100,109 @@ class _LeitorFolhetos(HTMLParser):
         titulo = dados.get("data-folheto-titulo", "")
         if href and (identificador or titulo):
             self.links.append((href, identificador, titulo))
+
+
+_LORETO_DATA_RE = re.compile(r"(\d{2})\.(\d{2})\.(\d{2})")
+
+
+def _nome_eh_celular(nome: str) -> bool:
+    """True se o link (nome do arquivo ou texto do link) e da versao Celular."""
+    return "celular" in (nome or "").lower()
+
+
+def _data_do_link_loreto(valor: str) -> date | None:
+    """Extrai data dd.mm.aa (ano de 2 digitos -> 2000+ano) de um link do Loreto.
+
+    Ex.: ..._CELULAR-06.12.26.pdf -> 2026-12-06.
+    """
+    encontrado = _LORETO_DATA_RE.search(valor or "")
+    if not encontrado:
+        return None
+    try:
+        dia, mes, ano = (int(x) for x in encontrado.groups())
+        return date(2000 + ano, mes, dia)
+    except ValueError:
+        return None
+
+
+class _LeitorLoreto(HTMLParser):
+    """Captura todos os links <a href="...pdf"> da pagina do Loreto com seu texto."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[tuple[str, str]] = []
+        self._em_link = False
+        self._href_atual = ""
+        self._texto_atual: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "a":
+            return
+        dados = {chave.lower(): valor or "" for chave, valor in attrs}
+        href = dados.get("href", "")
+        if href and href.lower().endswith(".pdf"):
+            self._em_link = True
+            self._href_atual = href
+            self._texto_atual = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._em_link:
+            self._em_link = False
+            texto = "".join(self._texto_atual)
+            self.links.append((self._href_atual, texto))
+            self._href_atual = ""
+            self._texto_atual = []
+
+    def handle_data(self, data: str) -> None:
+        if self._em_link:
+            self._texto_atual.append(data)
+
+
+def obter_pagina_loreto() -> str:
+    """Lê a pagina do Loreto UMA vez (unico GET por ciclo de fonte reserva)."""
+    with httpx.Client(timeout=httpx.Timeout(TIMEOUT), follow_redirects=True, headers=HTTP_HEADERS) as client:
+        resposta = client.get(LORETO_URL)
+        resposta.raise_for_status()
+        return resposta.text
+
+
+def datas_disponiveis_loreto(html: str) -> list[date]:
+    """Datas dos links Celular (somente) da pagina do Loreto, so futuras (>= hoje).
+
+    Ignora links Tradicionais (sem "celular" no nome) e datas passadas.
+    """
+    leitor = _LeitorLoreto()
+    leitor.feed(html)
+    hoje = date.today()
+    datas: list[date] = []
+    for href, texto in leitor.links:
+        if not _nome_eh_celular(href) and not _nome_eh_celular(texto):
+            continue
+        data = _data_do_link_loreto(href) or _data_do_link_loreto(texto)
+        if data is not None and data >= hoje:
+            datas.append(data)
+    return sorted(set(datas))
+
+
+def _datas_da_reserva_loreto() -> list[date]:
+    """Busca a pagina do Loreto e retorna as datas Celular futuras.
+
+    Em qualquer falha de rede/leitura, retorna [] e registra WARNING.
+    """
+    try:
+        html = obter_pagina_loreto()
+    except Exception as e:
+        logger.warning("Fonte reserva (Loreto Celular) indisponível (%s): %s", LORETO_URL, e)
+        return []
+    datas = datas_disponiveis_loreto(html)
+    if datas:
+        logger.warning(
+            "Pagina de folhetos sem datas — fonte reserva Loreto Celular (%s) -> %d data(s): %s",
+            LORETO_URL, len(datas), ", ".join(d.isoformat() for d in datas),
+        )
+    else:
+        logger.warning("Loreto Celular nao trouxe datas futuras (%s)", LORETO_URL)
+    return datas
 
 
 def obter_pagina_folhetos() -> str:
@@ -275,14 +382,22 @@ def _data_da_reserva_pdf() -> date | None:
 
 
 def datas_disponiveis_ou_reserva(html: str) -> list[date]:
-    """Datas da página oficial; se vazia, tenta a fonte reserva (PDF fixo Celular).
+    """Datas da página oficial; se vazia, tenta Loreto Celular; senão, PDF fixo.
 
     A fonte reserva só vale para datas >= hoje. Quando a página não trouxer datas,
     o chamador (daily_pipeline) deve logar WARNING e disparar
     alertar_folheto_faltando().
+
+    Ordem de fontes reserva:
+    (a) Loreto Celular: links .pdf com "celular" no nome e data dd.mm.aa, so
+        datas futuras (>= hoje);
+    (b) se o Loreto falhar ou nao tiver data futura, o PDF fixo da Arquidiocese.
     """
     datas = datas_disponiveis(html)
     if datas:
         return datas
+    datas_loreto = _datas_da_reserva_loreto()
+    if datas_loreto:
+        return datas_loreto
     data_reserva = _data_da_reserva_pdf()
     return [data_reserva] if data_reserva else []

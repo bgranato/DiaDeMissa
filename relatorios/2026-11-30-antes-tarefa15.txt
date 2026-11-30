@@ -1,0 +1,57 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-8.2.0, pluggy-1.6.0
+rootdir: /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa
+plugins: asyncio-0.23.5, anyio-4.14.2
+asyncio: mode=Mode.STRICT
+collected 335 items
+
+backend/tests/test_acesso_acervo.py ....                                 [  1%]
+backend/tests/test_alerta_conferencia.py .....                           [  2%]
+backend/tests/test_api.py ...                                            [  3%]
+backend/tests/test_apoios_mercado_pago.py .......                        [  5%]
+backend/tests/test_ascensao_2026.py .................................... [ 16%]
+..................                                                       [ 21%]
+backend/tests/test_auditor_blocos_pydantic.py ....                       [ 22%]
+backend/tests/test_auditor_fino.py ..........                            [ 25%]
+backend/tests/test_auditor_preces.py ..                                  [ 26%]
+backend/tests/test_auditor_secao.py .                                    [ 26%]
+backend/tests/test_catalogo_catolico.py .                                [ 27%]
+backend/tests/test_clean.py .......................                      [ 34%]
+backend/tests/test_extract.py .....                                      [ 35%]
+backend/tests/test_feedback.py ...                                       [ 36%]
+backend/tests/test_folheto_2026_07_19.py sssss                           [ 37%]
+backend/tests/test_folhetos_snapshot.py ................................ [ 47%]
+....                                                                     [ 48%]
+backend/tests/test_fonte_reserva.py .................                    [ 53%]
+backend/tests/test_fontes_folheto.py ...                                 [ 54%]
+backend/tests/test_freios_gasto.py ....                                  [ 55%]
+backend/tests/test_gauntlet_loop.py ...................................  [ 66%]
+backend/tests/test_gemini_client.py ....                                 [ 67%]
+backend/tests/test_igrejas_proximas_contrato.py ........................ [ 74%]
+...............                                                          [ 79%]
+backend/tests/test_models_registrados.py .                               [ 79%]
+backend/tests/test_monitor_llm.py .............                          [ 83%]
+backend/tests/test_pagina_publica_missa.py ...                           [ 84%]
+backend/tests/test_pipeline_version.py .........                         [ 86%]
+backend/tests/test_proximo_domingo.py .......                            [ 88%]
+backend/tests/test_scheduler_lock.py .                                   [ 89%]
+backend/tests/test_schema.py ............                                [ 92%]
+backend/tests/test_security_optional.py ..                               [ 93%]
+backend/tests/test_verificador_diario.py ..........                      [ 96%]
+backend/tests/test_verificador_lexical.py ...........s                   [100%]
+
+=============================== warnings summary ===============================
+backend/.venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:284: 10 warnings
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:284: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.7/migration/
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning)
+
+backend/.venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854: DeprecationWarning: 'crypt' is deprecated and slated for removal in Python 3.13
+    from crypt import crypt as _crypt
+
+backend/tests/test_security_optional.py::test_token_aceita_id_numerico_e_grava_sub_como_texto
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/jose/jwt.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = timegm(datetime.utcnow().utctimetuple())
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================= 329 passed, 6 skipped, 12 warnings in 7.76s ==================

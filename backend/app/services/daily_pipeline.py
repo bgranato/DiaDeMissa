@@ -152,6 +152,9 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
     lê a página de folhetos UMA vez (1 GET), lista as edições completas
     (Celular + Celebrante) com data >= hoje e processa cada alvo:
 
+    Para limitar o custo de LLM, sao processadas no máximo as 2 próximas datas
+    futuras por execução (a mais próxima primeiro).
+
     1. missa já ``concluido`` + Gauntlet completo → ``ja_publicada`` SEM baixar
        PDF e SEM chamada LLM — o ciclo com tudo publicado custa só o GET;
     2. demais → baixa PDFs (HTML reaproveitado, sem refetch) → idempotência por
@@ -206,7 +209,7 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
             if alvos_reserva:
                 alvos_pagina = alvos_reserva
                 veio_da_reserva = True
-        alvos = [d for d in alvos_pagina if d >= hoje]
+        alvos = sorted(d for d in alvos_pagina if d >= hoje)[:2]
     else:
         alvos = [data_referencia]
         veio_da_reserva = False
