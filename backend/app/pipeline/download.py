@@ -184,25 +184,70 @@ def datas_disponiveis_loreto(html: str) -> list[date]:
     return sorted(set(datas))
 
 
-def _datas_da_reserva_loreto() -> list[date]:
-    """Busca a pagina do Loreto e retorna as datas Celular futuras.
+def fontes_reserva_loreto() -> list[FonteFolheto]:
+    """Links Celular futuros da pagina do Loreto como fontes prontas para uso.
 
-    Em qualquer falha de rede/leitura, retorna [] e registra WARNING.
+    Cada link .pdf com "celular" no nome (ou no texto) e data dd.mm.aa vira uma
+    :class:`FonteFolheto` com a URL exata a baixar. A versao Tradicional fica de
+    fora (nao tem "celular" no nome). Em qualquer falha de rede/leitura,
+    retorna [] e registra WARNING.
     """
     try:
         html = obter_pagina_loreto()
     except Exception as e:
         logger.warning("Fonte reserva (Loreto Celular) indisponível (%s): %s", LORETO_URL, e)
         return []
-    datas = datas_disponiveis_loreto(html)
-    if datas:
+
+    leitor = _LeitorLoreto()
+    leitor.feed(html)
+    hoje = date.today()
+    por_data: dict[date, FonteFolheto] = {}
+    for href, texto in leitor.links:
+        if not _nome_eh_celular(href) and not _nome_eh_celular(texto):
+            continue
+        data_link = _data_do_link_loreto(href) or _data_do_link_loreto(texto)
+        if data_link is None or data_link < hoje:
+            continue
+        por_data.setdefault(
+            data_link,
+            FonteFolheto(
+                data=data_link,
+                tipo="celular",
+                url=urljoin(LORETO_URL, href),
+                titulo=(texto or "").strip() or href,
+            ),
+        )
+    fontes = [por_data[d] for d in sorted(por_data)]
+    if fontes:
         logger.warning(
             "Pagina de folhetos sem datas — fonte reserva Loreto Celular (%s) -> %d data(s): %s",
-            LORETO_URL, len(datas), ", ".join(d.isoformat() for d in datas),
+            LORETO_URL, len(fontes), ", ".join(f.data.isoformat() for f in fontes),
         )
     else:
         logger.warning("Loreto Celular nao trouxe datas futuras (%s)", LORETO_URL)
-    return datas
+    return fontes
+
+
+def fontes_reserva() -> list[FonteFolheto]:
+    """Fontes da versao Celular quando a pagina oficial nao trouxe datas.
+
+    Ordem: (a) Loreto Celular; (b) se o Loreto falhar ou nao tiver data futura,
+    o PDF fixo da Arquidiocese (como antes).
+    """
+    fontes = fontes_reserva_loreto()
+    if fontes:
+        return fontes
+    data_reserva = _data_da_reserva_pdf()
+    if data_reserva is None:
+        return []
+    return [
+        FonteFolheto(
+            data=data_reserva,
+            tipo="celular",
+            url=PDF_URL,
+            titulo="PDF fixo Celular (Arquidiocese)",
+        )
+    ]
 
 
 def obter_pagina_folhetos() -> str:
@@ -381,6 +426,19 @@ def _data_da_reserva_pdf() -> date | None:
     return data
 
 
+class DatasReserva(list):
+    """Lista de datas reserva (>= hoje) que carrega a fonte de cada data.
+
+    Supertipo de ``list`` para preservar os chamadores/testes que comparam com
+    uma lista comum de datas. O atributo ``fontes`` permite ao daily_pipeline
+    baixar o PDF certo de cada data (Loreto ou PDF fixo) sem reler a pagina.
+    Quando o chamador monkeypatcha ``datas_disponiveis_ou_reserva`` com uma
+    lista comum, ``fontes`` fica ausente e o pipeline cai no PDF fixo.
+    """
+
+    fontes: dict[date, FonteFolheto]
+
+
 def datas_disponiveis_ou_reserva(html: str) -> list[date]:
     """Datas da página oficial; se vazia, tenta Loreto Celular; senão, PDF fixo.
 
@@ -392,12 +450,14 @@ def datas_disponiveis_ou_reserva(html: str) -> list[date]:
     (a) Loreto Celular: links .pdf com "celular" no nome e data dd.mm.aa, so
         datas futuras (>= hoje);
     (b) se o Loreto falhar ou nao tiver data futura, o PDF fixo da Arquidiocese.
+
+    O retorno carrega ``.fontes`` (data -> FonteFolheto) com a URL real de cada
+    edição Celular, para que o pipeline baixe exatamente o PDF do Loreto.
     """
     datas = datas_disponiveis(html)
     if datas:
         return datas
-    datas_loreto = _datas_da_reserva_loreto()
-    if datas_loreto:
-        return datas_loreto
-    data_reserva = _data_da_reserva_pdf()
-    return [data_reserva] if data_reserva else []
+    fontes = fontes_reserva()
+    resultado = DatasReserva(f.data for f in fontes)
+    resultado.fontes = {f.data: f for f in fontes}
+    return resultado

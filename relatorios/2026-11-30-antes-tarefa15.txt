@@ -3,7 +3,7 @@ platform darwin -- Python 3.12.13, pytest-8.2.0, pluggy-1.6.0
 rootdir: /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa
 plugins: asyncio-0.23.5, anyio-4.14.2
 asyncio: mode=Mode.STRICT
-collected 335 items
+collected 343 items
 
 backend/tests/test_acesso_acervo.py ....                                 [  1%]
 backend/tests/test_alerta_conferencia.py .....                           [  2%]
@@ -13,29 +13,29 @@ backend/tests/test_ascensao_2026.py .................................... [ 16%]
 ..................                                                       [ 21%]
 backend/tests/test_auditor_blocos_pydantic.py ....                       [ 22%]
 backend/tests/test_auditor_fino.py ..........                            [ 25%]
-backend/tests/test_auditor_preces.py ..                                  [ 26%]
+backend/tests/test_auditor_preces.py ..                                  [ 25%]
 backend/tests/test_auditor_secao.py .                                    [ 26%]
-backend/tests/test_catalogo_catolico.py .                                [ 27%]
-backend/tests/test_clean.py .......................                      [ 34%]
-backend/tests/test_extract.py .....                                      [ 35%]
-backend/tests/test_feedback.py ...                                       [ 36%]
+backend/tests/test_catalogo_catolico.py .                                [ 26%]
+backend/tests/test_clean.py .......................                      [ 33%]
+backend/tests/test_extract.py .....                                      [ 34%]
+backend/tests/test_feedback.py ...                                       [ 35%]
 backend/tests/test_folheto_2026_07_19.py sssss                           [ 37%]
-backend/tests/test_folhetos_snapshot.py ................................ [ 47%]
-....                                                                     [ 48%]
-backend/tests/test_fonte_reserva.py .................                    [ 53%]
-backend/tests/test_fontes_folheto.py ...                                 [ 54%]
-backend/tests/test_freios_gasto.py ....                                  [ 55%]
-backend/tests/test_gauntlet_loop.py ...................................  [ 66%]
-backend/tests/test_gemini_client.py ....                                 [ 67%]
-backend/tests/test_igrejas_proximas_contrato.py ........................ [ 74%]
+backend/tests/test_folhetos_snapshot.py ................................ [ 46%]
+....                                                                     [ 47%]
+backend/tests/test_fonte_reserva.py .........................            [ 54%]
+backend/tests/test_fontes_folheto.py ...                                 [ 55%]
+backend/tests/test_freios_gasto.py ....                                  [ 56%]
+backend/tests/test_gauntlet_loop.py ...................................  [ 67%]
+backend/tests/test_gemini_client.py ....                                 [ 68%]
+backend/tests/test_igrejas_proximas_contrato.py ........................ [ 75%]
 ...............                                                          [ 79%]
 backend/tests/test_models_registrados.py .                               [ 79%]
 backend/tests/test_monitor_llm.py .............                          [ 83%]
 backend/tests/test_pagina_publica_missa.py ...                           [ 84%]
-backend/tests/test_pipeline_version.py .........                         [ 86%]
-backend/tests/test_proximo_domingo.py .......                            [ 88%]
+backend/tests/test_pipeline_version.py .........                         [ 87%]
+backend/tests/test_proximo_domingo.py .......                            [ 89%]
 backend/tests/test_scheduler_lock.py .                                   [ 89%]
-backend/tests/test_schema.py ............                                [ 92%]
+backend/tests/test_schema.py ............                                [ 93%]
 backend/tests/test_security_optional.py ..                               [ 93%]
 backend/tests/test_verificador_diario.py ..........                      [ 96%]
 backend/tests/test_verificador_lexical.py ...........s                   [100%]
@@ -54,4 +54,4 @@ backend/tests/test_security_optional.py::test_token_aceita_id_numerico_e_grava_s
     now = timegm(datetime.utcnow().utctimetuple())
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-================= 329 passed, 6 skipped, 12 warnings in 7.76s ==================
+================= 337 passed, 6 skipped, 12 warnings in 7.82s ==================

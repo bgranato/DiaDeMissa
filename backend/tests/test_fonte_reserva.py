@@ -26,6 +26,7 @@ from app.pipeline.download import (
     _data_da_reserva_pdf,
     _mes_por_nome,
     _validar_pdf,
+    FonteFolheto,
     LORETO_URL,
     PDF_URL,
 )
@@ -865,3 +866,179 @@ def test_pipeline_diario_limite_duas_datas_futuras(monkeypatch, tmp_path):
     # Mesmo PDF fixo para todas as datas -> mesmo hash: somente a primeira
     # efetivamente monta; a segunda e ignorada (regra existente: mesmo hash nao remonta).
     assert montadas == [datas_futuras[0]], montadas
+
+
+def test_datas_disponiveis_ou_reserva_carrega_url_celular_do_loreto(monkeypatch):
+    """A reserva do Loreto expoe a URL real de cada link Celular (nunca a Tradicional)."""
+    _fixar_data_download(monkeypatch)
+    monkeypatch.setattr(
+        download_mod.httpx,
+        "Client",
+        _fabrica_client_loreto({LORETO_URL: _html_loreto().encode("utf-8")}),
+    )
+    html_vazio = "<html><body>sem folheto aqui</body></html>"
+    datas = datas_disponiveis_ou_reserva(html_vazio)
+
+    assert isinstance(datas, download_mod.DatasReserva), type(datas)
+    assert datas.fontes[date(2026, 12, 6)].url == (
+        "https://www.loreto.org.br/wp-content/uploads/2026/11/"
+        "A-Missa-Ano-B-no-02-2o-Domingo-do-Advento_CELULAR-06.12.26.pdf"
+    ), datas.fontes[date(2026, 12, 6)].url
+    urls = {fonte.url for fonte in datas.fontes.values()}
+    assert all("celular" in url.lower() for url in urls), urls
+    # O link Tradicional de 06.12 (sem "celular" no nome) fica de fora.
+    assert not any(
+        url.endswith("A-Missa-Ano-B-no-02-2o-Domingo-do-Advento-06.12.26.pdf")
+        for url in urls
+    ), urls
+
+
+def test_loreto_somente_tradicional_cai_para_pdf_fixo(monkeypatch):
+    """Se o Loreto so tem a versao Tradicional, a reserva cai no PDF fixo."""
+    _fixar_data_download(monkeypatch)
+    conteudo_pdf = PDF_RESERVA.read_bytes()
+    html_tradicional = (
+        '<html><body><a href="https://www.loreto.org.br/wp-content/uploads/2026/11/'
+        'A-Missa-Ano-B-no-02-2o-Domingo-do-Advento-06.12.26.pdf">Tradicional</a>'
+        "</body></html>"
+    )
+    monkeypatch.setattr(
+        download_mod.httpx,
+        "Client",
+        _fabrica_client_loreto(
+            {
+                LORETO_URL: html_tradicional.encode("utf-8"),
+                PDF_URL: conteudo_pdf,
+            }
+        ),
+    )
+    datas = datas_disponiveis_ou_reserva("<html><body>sem folheto aqui</body></html>")
+    assert datas == [date(2026, 12, 1)], datas
+    assert datas.fontes[date(2026, 12, 1)].url == PDF_URL
+
+
+def test_processar_edicao_reserva_baixa_pdf_do_loreto_celular(monkeypatch, tmp_path):
+    """A edicao reserva deve baixar a URL Celular do Loreto, nao o PDF fixo."""
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
+    Session = sessionmaker(bind=eng)
+    db = Session()
+    monkeypatch.setattr(dp, "CACHE_DIR", tmp_path)
+
+    fonte = FonteFolheto(
+        data=date(2026, 12, 6),
+        tipo="celular",
+        url=(
+            "https://www.loreto.org.br/wp-content/uploads/2026/11/"
+            "A-Missa-Ano-B-no-02-2o-Domingo-do-Advento_CELULAR-06.12.26.pdf"
+        ),
+        titulo="Celular",
+    )
+    conteudo_pdf = PDF_RESERVA.read_bytes()
+
+    class _Resp:
+        def __init__(self, conteudo: bytes):
+            self.content = conteudo
+
+        def raise_for_status(self):
+            pass
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            if url == fonte.url:
+                return _Resp(conteudo_pdf)
+            raise httpx.RequestError(f"url inesperada (deveria usar o Loreto): {url}", request=None)
+
+    capturado: dict = {}
+
+    def _montar(db, data_iso, pdf_bytes, texto, **kwargs):
+        capturado.update(kwargs)
+        capturado["data"] = data_iso
+        capturado["pdf_bytes"] = pdf_bytes
+        return {"resultado": "pendente_revisao", "data": data_iso}
+
+    monkeypatch.setattr(dp.httpx, "Client", _Client)
+    monkeypatch.setattr(pc, "montar_e_publicar", _montar)
+
+    try:
+        ret = dp._processar_edicao(
+            db,
+            date(2026, 12, 6),
+            "<html></html>",
+            forcar=True,
+            verificador=True,
+            fonte_reserva=True,
+            fonte_reserva_fonte=fonte,
+        )
+    finally:
+        db.close()
+
+    assert ret["status"] == "pendente_revisao", ret
+    assert capturado["fonte_celular_url"] == fonte.url, capturado
+    assert capturado["fonte_celular_tipo"] == "celular", capturado
+    assert capturado["fonte_celebrante_url"] is None, capturado
+    assert capturado["fonte_reserva"] is True, capturado
+    assert capturado["pdf_bytes"] == conteudo_pdf, "baixou PDF errado para a data do Loreto"
+
+
+def test_montar_e_publicar_fonte_reserva_sem_celebrante(db_session, monkeypatch, tmp_path):
+    """Fonte reserva (só Celular do Loreto) monta e fica pendente_revisao.
+
+    Garante que a ausência de PDF Celebrante (pdf_celebrante_bytes=None) não
+    quebra o fluxo de montagem e que a missa aguarda aprovação humana.
+    """
+    import app.services.freios_gasto as freios_mod
+
+    pdf_bytes = PDF_RESERVA.read_bytes()
+    monkeypatch.setattr(download_mod, "CACHE_DIR", tmp_path)
+    (tmp_path / "archive").mkdir()
+    (tmp_path / "archive" / "2026-12-01.pdf").write_bytes(pdf_bytes)
+
+    monkeypatch.setattr(freios_mod, "pode_montar", lambda data_iso: (True, "ok"))
+    monkeypatch.setattr(freios_mod, "registrar_tentativa", lambda data_iso: None)
+    monkeypatch.setattr(freios_mod, "liberar_credito", lambda *a, **k: None)
+    monkeypatch.setattr(pc, "_custo_no_intervalo", lambda db, inicio: 0.0)
+    monkeypatch.setattr(pc, "_alerta", lambda *a, **k: None)
+
+    meta = {
+        "conferida": True,
+        "iteracoes": 1,
+        "divergencias_restantes": [],
+        "contrato": {
+            "referencia": "PDF oficial da mesma edição",
+            "metrica": "zero divergências litúrgicas pendentes",
+            "limite_iteracoes": 3,
+            "papeis": {"construtor": "m", "critico": "c", "referencia": "PDF"},
+            "fora_do_escopo": ["paginação"],
+        },
+    }
+    monkeypatch.setattr(
+        loop_mod, "montar_com_conferencia", lambda *a, **k: (_monta_schema(), meta)
+    )
+
+    sess = db_session()
+    try:
+        ret = pc.montar_e_publicar(
+            sess,
+            "2026-12-01",
+            pdf_bytes,
+            "texto limpo",
+            pdf_celebrante_bytes=None,
+            fonte_celular_url="https://www.loreto.org.br/wp-content/uploads/2026/11/"
+            "A-Missa-Ano-B-no-01-1o-Domingo-do-Advento_CELULAR-29.11.26.pdf",
+            fonte_reserva=True,
+        )
+    finally:
+        sess.close()
+
+    assert ret["resultado"] == "pendente_revisao", ret
+    assert ret["fontes"]["secundaria"]["tipo"] == "ausente", ret
