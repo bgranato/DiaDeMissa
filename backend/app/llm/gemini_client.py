@@ -28,11 +28,16 @@ Trade-offs assumidos:
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 from typing import Optional
 
 from app.llm.base import LLMClient
+
+# Status HTTP que disparam retry com backoff exponencial (apenas estes).
+# Outros erros >= 400 (ex.: 400) não repetem nem acionam o modelo de reserva.
+_RETRYABLE_STATUS = frozenset({503, 429, 529})
 
 
 class GeminiClient(LLMClient):
@@ -52,48 +57,84 @@ class GeminiClient(LLMClient):
             raise RuntimeError("GEMINI_API_KEY não configurada (https://aistudio.google.com/app/apikey)")
         import httpx
 
-        modelo = model or self.model
-        # Gemini usa ``systemInstruction`` separado (system role ≠ user role).
-        # Multimodal: PDF como inline_data (≤ 20 MB inline; Files API para maior).
-        # O folheto Arqrio tem ~1 MB, então inline é suficiente.
-        parts: list[dict] = []
-        if pdf_bytes:
-            parts.append({
-                "inline_data": {
-                    "mime_type": "application/pdf",
-                    "data": base64.standard_b64encode(pdf_bytes).decode(),
-                }
-            })
-        parts.append({"text": user_prompt})
+        modelo_primario = model or self.model
+        # Modelo de reserva: default no código (não depende do .env de produção).
+        modelo_fallback = os.getenv("GEMINI_MODEL_FALLBACK", "gemini-3.6-flash")
+        max_tentativas = max(1, int(os.getenv("GEMINI_MAX_RETRIES", "3")))
 
-        payload: dict = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {
-                "maxOutputTokens": int(os.getenv("GEMINI_MAX_TOKENS", "8192")),
-                "temperature": 0.0,
-            },
-        }
-        # responseMimeType=application/json força o Gemini a devolver JSON puro,
-        # mas os prompts do pipeline já pedem JSON explícito. Mantemos texto puro
-        # para preservar o contrato com `_extrair_json()` em
-        # `montagem_convergente.py` (que faz parse tolerante a cercas markdown).
+        def _partes():
+            partes: list[dict] = []
+            if pdf_bytes:
+                partes.append({
+                    "inline_data": {
+                        "mime_type": "application/pdf",
+                        "data": base64.standard_b64encode(pdf_bytes).decode(),
+                    }
+                })
+            partes.append({"text": user_prompt})
+            return partes
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
-        _timeout = float(os.getenv("GEMINI_HTTP_TIMEOUT", "600"))
-        async with httpx.AsyncClient(timeout=_timeout) as client:
-            resp = await client.post(
-                url,
-                params={"key": self.api_key},
-                headers={"content-type": "application/json"},
-                json=payload,
-            )
+        def _payload(modelo_atual):
+            return {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": _partes()}],
+                "generationConfig": {
+                    "maxOutputTokens": int(os.getenv("GEMINI_MAX_TOKENS", "8192")),
+                    "temperature": 0.0,
+                },
+            }
+
+        async def _post(modelo_atual):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo_atual}:generateContent"
+            _timeout = float(os.getenv("GEMINI_HTTP_TIMEOUT", "600"))
+            async with httpx.AsyncClient(timeout=_timeout) as client:
+                resp = await client.post(
+                    url,
+                    params={"key": self.api_key},
+                    headers={"content-type": "application/json"},
+                    json=_payload(modelo_atual),
+                )
             if resp.status_code >= 400:
                 corpo = resp.text[:600]
                 raise httpx.HTTPStatusError(
                     f"{resp.status_code} — {corpo}", request=resp.request, response=resp,
                 )
-            data = resp.json()
+            return resp
+
+        modelo_usado = modelo_primario
+        sucesso = False
+        resp = None
+
+        # 1) Modelo principal: até max_tentativas, repetindo somente 503/429/529
+        #    com backoff exponencial (1s, 2s, 4s ...). Outros erros >= 400
+        #    (ex.: 400) não repetem nem acionam o modelo de reserva.
+        for tentativa in range(1, max_tentativas + 1):
+            try:
+                resp = await _post(modelo_primario)
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status in _RETRYABLE_STATUS and tentativa < max_tentativas:
+                    await asyncio.sleep(2 ** (tentativa - 1))
+                    continue
+                if status not in _RETRYABLE_STATUS:
+                    # 400, 401, 403, 500 etc.: propaga imediatamente, sem fallback.
+                    raise
+                # Esgotou tentativas do primário com erro retentivo → tenta reserva.
+                break
+            else:
+                modelo_usado = modelo_primario
+                sucesso = True
+                break
+
+        # 2) Modelo de reserva: exatamente uma tentativa, somente se o primário
+        #    esgotou as tentativas com erro retentivo (503/429/529). Se a reserva
+        #    também falhar (retentivo ou não), o erro propaga.
+        if not sucesso:
+            resp = await _post(modelo_fallback)
+            modelo_usado = modelo_fallback
+            sucesso = True
+
+        data = resp.json()
 
         # Extrai texto de candidates[0].content.parts[*].text
         try:
@@ -110,8 +151,8 @@ class GeminiClient(LLMClient):
         try:
             from app.services.custo_llm_service import registrar_custo_llm
             custo = 0.0  # free tier
-            print(f"[LLM] {modelo} (free) · entrada={ent} tok · saída={sai} tok · US$ 0.0000")
-            registrar_custo_llm(modelo, ent, sai, custo, contexto=contexto, referencia=referencia)
+            print(f"[LLM] {modelo_usado} (free) · entrada={ent} tok · saída={sai} tok · US$ 0.0000")
+            registrar_custo_llm(modelo_usado, ent, sai, custo, contexto=contexto, referencia=referencia)
         except Exception:
             pass
 
