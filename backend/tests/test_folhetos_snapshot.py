@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from app.pipeline import processar_pdf
+from app.pipeline.structure import estruturar
 from app.schema.missa import Missa
 
 
@@ -85,6 +86,45 @@ def antifonas(missa: Missa) -> list:
 def apendices(missa: Missa) -> list:
     return [b for b in missa.blocos
             if getattr(b, "secao", None) == "apendice"]
+
+
+def test_descricao_iniciada_por_na_liturgia_hoje():
+    texto = "\n".join([
+        "Ano A – no 62 – 8 de novembro de 2026",
+        "32o Domingo do Tempo Comum",
+        "Ano Jubilar Arquidiocesano",
+        "Na Liturgia de hoje, Jesus nos convida a viver vigilantes e preparados.",
+        "Iniciemos nossa celebração.",
+        "Entrada: Ir. Míria T. Kolling",
+        "Ritos Iniciais",
+        "1. Canto de Entrada",
+    ])
+
+    missa = estruturar(texto)
+
+    assert missa.descricao == (
+        "Na Liturgia de hoje, Jesus nos convida a viver vigilantes e preparados. "
+        "Iniciemos nossa celebração."
+    )
+
+
+def test_referencia_da_segunda_leitura_com_livro_numerado_e_forma_breve():
+    texto = "\n".join([
+        "Ano A – no 62 – 8 de novembro de 2026",
+        "32o Domingo do Tempo Comum",
+        "8. Segunda Leitura",
+        "(1Ts 4,13-18 ou mais breve 4,13-14)",
+        "Leitura da Primeira Carta de São Paulo aos Tessalonicenses",
+        "[13Irmãos: não queremos deixar-vos na incerteza a respeito dos mortos.]",
+        "Palavra do Senhor.",
+        "T. Graças a Deus.",
+        "Salmo Responsorial",
+    ])
+
+    missa = estruturar(texto)
+    leitura = next(b for b in missa.blocos if b.titulo == "Segunda Leitura")
+
+    assert leitura.referencia == "1Ts 4,13-18 ou mais breve 4,13-14"
 
 
 # ===========================================================================

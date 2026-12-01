@@ -99,7 +99,11 @@ def remover_marcacao_postura(texto: str) -> str:
 
 
 def _extrair_referencia(texto: str) -> tuple[str, Optional[str]]:
-    m = re.search(r"\(([A-Z][a-záéíóú]+[\s\d,;.-]+)\)", texto)
+    m = re.search(
+        r"\((\d?[A-Z][a-záéíóú]+(?:\d+[a-z]?|[\s,;.-])+"
+        r"(?:ou\s+mais\s+breve\s+(?:\d+[a-z]?|[\s,;.-])+)?)\)",
+        texto,
+    )
     if m:
         ref = m.group(1).strip()
         texto = texto.replace(m.group(0), "").strip()
@@ -325,7 +329,11 @@ def estruturar(texto_limpo: str) -> Missa:
         linha_lower = linha.lower()
 
         # Captura descricao ANTES de qualquer skip
-        if not descricao and re.match(r"^Neste\s+(Domingo|Sábado|sábado|dia)", linha, re.IGNORECASE):
+        if not descricao and re.match(
+            r"^(?:Neste\s+(?:último\s+)?(?:Domingo|Sábado|dia)\b|Iniciamos\s+(?:hoje|esta)\b|Na\s+Liturgia\b)",
+            linha,
+            re.IGNORECASE,
+        ):
             descricao = linha
             i += 1
             _stop_re = re.compile(
@@ -346,23 +354,36 @@ def estruturar(texto_limpo: str) -> Missa:
         if secao_re:
             ordem += 1
             secao_titulo = secao_re.group(1).strip()
-            # Captura linha L. opcional após o título da seção.
+            # Captura linha L. opcional após o título da seção MAIS toda a
+            # continuação, até o próximo bloco.
             # Variações observadas no PDF (depende da versão do extrator):
             #   1) "L. O coração misericordioso..."  (sigla + texto na mesma linha)
             #   2) "L."  +  "O coração misericordioso..."  (sigla isolada, texto na próxima)
+            #   3) continuação em múltiplas linhas (texto quebrado/hifenizado)
             descricao_secao = None
+            stop_re = re.compile(
+                r"^(\d+\.\s|[PTLVR]\.\s|\("
+                r"|Ritos\s+Iniciais\s*$|Liturgia\s+da\s+Palavra\s*$"
+                r"|Liturgia\s+Eucar[ií]stica\s*$|Ritos\s+Finais\s*$)",
+                re.IGNORECASE,
+            )
             if i + 1 < len(linhas):
                 prox = linhas[i + 1]
-                m_l = re.match(r"^L\.\s*(.+)", prox)
+                m_l = re.match(r"^L\.\s*(.*)$", prox)
                 if m_l:
-                    descricao_secao = m_l.group(1).strip()
-                    i += 1  # Consome a linha L.
-                elif re.match(r"^L\.\s*$", prox) and i + 2 < len(linhas):
-                    seguinte = linhas[i + 2].strip()
-                    # Aceita se a linha seguinte não é título numerado nem outra sigla
-                    if seguinte and not re.match(r"^\d+\.\s|^[PTLVR]\.\s|^\(", seguinte):
-                        descricao_secao = seguinte
-                        i += 2  # Consome "L." + linha de texto
+                    partes = []
+                    resto = m_l.group(1).strip()
+                    if resto:
+                        partes.append(resto)
+                    j = i + 2
+                    while j < len(linhas) and not stop_re.match(linhas[j]):
+                        partes.append(linhas[j].strip())
+                        j += 1
+                    if partes:
+                        descricao_secao = re.sub(r"\s+", " ", " ".join(partes)).strip()
+                        # i aponta para a última linha consumida; o i += 1 abaixo
+                        # avança para a próxima linha não consumida.
+                        i = j - 1
             blocos.append(Secao(ordem=ordem, titulo=secao_titulo, descricao=descricao_secao))
             i += 1
             continue
@@ -406,7 +427,7 @@ def estruturar(texto_limpo: str) -> Missa:
             _, ref = _extrair_referencia(linha)
             postura = "sentado"
             i += 1
-            if i < len(linhas) and re.match(r"^\([A-Z]", linhas[i]):
+            if i < len(linhas) and re.match(r"^\(\d?[A-Z]", linhas[i]):
                 _, ref2 = _extrair_referencia(linhas[i])
                 if ref2: ref = ref2
                 i += 1
@@ -483,7 +504,7 @@ def estruturar(texto_limpo: str) -> Missa:
                 prox = linhas[i]
                 pl = prox.lower()
                 if any(p in pl for p in ["saudação", "saudacao", "ato penitencial", "hino de louvor",
-                        "glória", "coleta", "primeira leitura", "antífona da entrada",
+                        "coleta", "primeira leitura", "antífona da entrada",
                         "salmo responsorial", "aclamação ao evangelho", "evangelho",
                         "homilia", "canto das ofertas", "ofertório", "convite à oração",
                         "oração eucarística", "rito da comunhão", "pai nosso",
@@ -763,6 +784,49 @@ def estruturar(texto_limpo: str) -> Missa:
             if texto_oc:
                 blocos.append(Oracao(ordem=ordem, titulo=titulo_oc,
                                      texto=texto_oc, postura=None, referencia=subtitulo_oc))
+            continue
+
+        # Vivência (Ritos Finais — fala única do comentarista, marcada "L. ...")
+        # O folheto traz "N. Vivência" seguido de uma única fala L. Sem esta
+        # detecção, o fallback genérico caía em Oracao mantendo o "L. " literal.
+        # Aqui vira Dialogo de 1 turno (L), com o marcador removido do texto.
+        m_viv = re.match(r"^(?:(\d+)\.\s+)?viv[eê]ncia\s*:?\s*$", linha_lower.strip())
+        if m_viv:
+            n_viv = m_viv.group(1)
+            if n_viv:
+                n_viv_int = int(n_viv)
+                if 4 <= n_viv_int <= 30:
+                    _blocos_vistos.add(n_viv_int)
+            ordem += 1
+            blocos_linhas_viv = [linha]
+            linhas_viv: list[str] = []
+            i += 1
+            while i < len(linhas):
+                prox = linhas[i]
+                pl = prox.lower()
+                if re.match(r"^\d+\.\s+", prox):
+                    break
+                if re.match(
+                    r"^(Ritos\s+Iniciais|Liturgia\s+da\s+Palavra|Liturgia\s+Eucar[ií]stica|Ritos\s+Finais)\s*$",
+                    prox, re.IGNORECASE,
+                ):
+                    break
+                if any(p in pl for p in ["leituras da semana", "antífona mariana", "antifona mariana",
+                        "editora nossa senhora", "portal da", "publicação", "publicacao",
+                        "cantos selecionados"]):
+                    break
+                linhas_viv.append(prox)
+                blocos_linhas_viv.append(prox)
+                i += 1
+            texto_viv = " ".join(l.strip() for l in linhas_viv)
+            texto_viv = re.sub(r"\s+", " ", texto_viv).strip()
+            # Remove o marcador de falante "L. " do início do texto
+            texto_viv = re.sub(r"^L\.\s+", "", texto_viv).strip()
+            postura_viv = extrair_postura(blocos_linhas_viv) or postura_por_titulo("vivência") or "de_pe"
+            blocos.append(Dialogo(
+                ordem=ordem, titulo="Vivência", postura=postura_viv,
+                turnos=[Turno(falante="L", texto=texto_viv)] if texto_viv else [],
+            ))
             continue
 
         # Generic numbered block fallback — catch remaining blocks
@@ -1077,6 +1141,122 @@ def _parse_estrofe(bloco: str) -> list[str]:
     return [v.strip() for v in re.split(r"\s*/\s*", blob) if v.strip()]
 
 
+def gerar_mapa_python(texto_limpo: str) -> dict:
+    """Converte o output de structure.estruturar(texto_limpo) para o formato de mapa
+    exigido por montagem_convergente.py.
+
+    O mapa descreve o conteúdo litúrgico impresso e sua hierarquia, sem avaliar
+    elementos de projeto editorial, diagramação ou paginação.
+    """
+    from app.pipeline.structure import estruturar as Estruturar
+
+    missa = Estruturar(texto_limpo)
+    blocos_map = []
+
+    for bloco in missa.blocos:
+        titulo_limpo = re.sub(r"\s*\([^)]*\)\s*", " ", bloco.titulo).strip()
+        titulo_limpo = re.sub(r"^\d+\.\s*", "", titulo_limpo).strip()
+
+        secao = None
+        if hasattr(bloco, "secao") and bloco.secao:
+            secao = bloco.secao
+
+        blocos_map.append({
+            "ordem": bloco.ordem,
+            "numero_impresso": getattr(bloco, "numero_folheto", None),
+            "titulo": titulo_limpo,
+            "secao": secao,
+        })
+
+    # Fórmula do Evangelho: "Proclamação" ou "Conclusão"
+    formula_evangelho = "Proclamação"
+
+    # Colchetes de forma breve: presenciais se houver "[" no texto do Evangelho
+    colchetes_forma_breve = {"presente": False, "onde": ""}
+    for bloco in missa.blocos:
+        if hasattr(bloco, "versiculos") and bloco.versiculos:
+            for v in bloco.versiculos:
+                if isinstance(v, dict) and ("[" in v.get("texto", "") or "]" in v.get("texto", "")):
+                    colchetes_forma_breve = {"presente": True, "onde": "Evangelho"}
+                    break
+            if colchetes_forma_breve["presente"]:
+                break
+
+    # Repetições: procura por padrão //: ... :// no texto limpo
+    repeticoes = []
+    if "//:" in texto_limpo:
+        count = len(re.findall(r"//:", texto_limpo))
+        onde = "Canto Final"
+        marca = "//: ://"
+        quantai = count if count > 1 else None
+        repeticoes = [{"onde": onde, "marca": marca, "quantai": quantai}]
+
+    # Aspas de discurso direto: locais onde há aspas duplas no texto
+    aspas_discurso_direto = []
+    seen = set()
+    for bloco in missa.blocos:
+        txt = getattr(bloco, "texto", "") or ""
+        titulo_busca = getattr(bloco, "titulo", "") or ""
+        has_aspas = '"' in txt or "“" in txt or "'" in txt or "‘" in txt
+        if has_aspas and titulo_busca not in seen:
+            seen.add(titulo_busca)
+            aspas_discurso_direto.append({"onde": titulo_busca[:50] if titulo_busca else "desconhecido"})
+
+    # Oração Eucarística
+    oracao_eucaristica = {"titulo": "", "prefacio_ou_subtitulo": None, "mysterium": ""}
+    for bloco in missa.blocos:
+        if isinstance(bloco, Oracao):
+            oracao_eucaristica["titulo"] = bloco.titulo or ""
+            oracao_eucaristica["prefacio_ou_subtitulo"] = getattr(bloco, "subtitulo", None)
+            oracao_eucaristica["mysterium"] = "Mistério da fé"
+
+    # Apêndices: blocos pós-missa com títulos conhecidos
+    apendices = []
+    titulo_apendice_map = {
+        "leituras da semana": "Leituras da Semana",
+        "antífona mariana": "Antífona Mariana",
+        "antifona mariana": "Antífona Mariana",
+        "semana eucarística": "Semana Eucarística",
+        "semana eucaristica": "Semana Eucarística",
+    }
+    for bloco in missa.blocos:
+        titulo_lower = (getattr(bloco, "titulo", "") or "").lower().strip()
+        if titulo_lower in titulo_apendice_map:
+            apendices.append(titulo_apendice_map[titulo_lower])
+        elif any(titulo_lower.startswith(p) for p in ["oração para o ", "oracao para o ", "rito para apagar o "]):
+            apendices.append("Apêndice")
+
+    # Antífonas: blocos do tipo antifona
+    antifonas = []
+    for bloco in missa.blocos:
+        if isinstance(bloco, Antifona):
+            antifonas.append({
+                "titulo": getattr(bloco, "titulo", "") or "",
+                "apos": getattr(bloco, "referencia", None) or "",
+            })
+
+    # Silêncios: procura por momentos de silêncio
+    silencios = []
+    for bloco in missa.blocos:
+        titulo_lower = (getattr(bloco, "titulo", "") or "").lower().strip()
+        if "silenc" in titulo_lower:
+            silencios.append(getattr(bloco, "titulo", "") or "")
+
+    mapa = {
+        "blocos": blocos_map,
+        "formula_evangelho": formula_evangelho,
+        "colchetes_forma_breve": colchetes_forma_breve,
+        "repeticoes": repeticoes,
+        "aspas_discurso_direto": aspas_discurso_direto,
+        "oracao_eucaristica": oracao_eucaristica,
+        "apendices": apendices,
+        "antifonas": antifonas,
+        "silencios": silencios,
+    }
+
+    return mapa
+
+
 # ============================================================================
 # Pós-processamento de blocos
 # ============================================================================
@@ -1317,3 +1497,15 @@ def _aplicar_hierarquia_e_numeracao(blocos: list) -> list:
             pass
 
     return blocos_finais
+
+
+def estruturar_com_python(texto_limpo: str) -> Missa:
+    """Estrutura o folheto usando código determinístico (structure.estruturar)
+    em vez de LLM. Retorna o objeto Missa validado Pydantic."""
+    from app.pipeline.structure import estruturar
+    return estruturar(texto_limpo)
+
+
+# ============================================================================
+# Pós-processamento de blocos
+# ============================================================================

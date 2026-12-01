@@ -54,4 +54,4 @@ backend/tests/test_security_optional.py::test_token_aceita_id_numerico_e_grava_s
     now = timegm(datetime.utcnow().utctimetuple())
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-================= 337 passed, 6 skipped, 12 warnings in 9.84s ==================
+================= 337 passed, 6 skipped, 12 warnings in 7.42s ==================

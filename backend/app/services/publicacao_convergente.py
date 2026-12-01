@@ -183,7 +183,9 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
     # de tentativas (só execução real paga consome).
     from app.pipeline.download import hash_pdf
     pdf_hash = hash_pdf(pdf_bytes)
-    celeb_hash = hash_pdf(pdf_celebrante_bytes)
+    # Fonte reserva (só Celular) não traz Celebrante; o marcador vazio mantém o
+    # cache de não-convergência sem quebrar o hash do arquivo secundário (None).
+    celeb_hash = hash_pdf(pdf_celebrante_bytes) if pdf_celebrante_bytes else ""
     cache_naoconv = _ler_cache_naoconv(data_iso, pdf_hash, celeb_hash)
     if cache_naoconv:
         # Replica o veredito real: se há montagem boa no ar, o resultado foi
