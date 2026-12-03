@@ -60,7 +60,7 @@ class OpenRouterClient(LLMClient):
                     # preço aproximado do Gemini Flash; ajuste se trocar de modelo
                     custo = ent/1e6*0.10 + sai/1e6*0.40
                     print(f"[LLM] {modelo} · entrada={ent} tok · saída={sai} tok · ~US$ {custo:.4f}")
-                    registrar_custo_llm(modelo, ent, sai, custo, contexto=contexto, referencia=referencia, provedor="openrouter")
+                    registrar_custo_llm(modelo, ent, sai, custo, contexto=contexto, referencia=referencia)
                 except Exception:
                     pass
             return (data["choices"][0]["message"]["content"] or "").strip()

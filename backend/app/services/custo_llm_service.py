@@ -19,7 +19,6 @@ def registrar_custo_llm(
     custo_usd: float,
     contexto: str = "montagem_folheto",
     referencia: Optional[str] = None,
-    provedor: str = "",
 ) -> None:
     try:
         from app.core.database import SessionLocal
@@ -31,7 +30,6 @@ def registrar_custo_llm(
                 contexto=contexto,
                 referencia=referencia,
                 modelo=modelo,
-                provedor=provedor or None,
                 tokens_entrada=int(tokens_entrada or 0),
                 tokens_saida=int(tokens_saida or 0),
                 custo_usd=float(custo_usd or 0.0),
