@@ -56,6 +56,7 @@ def persistir_missa(
     pdf_bytes: Optional[bytes] = None,
     revisao_json: Optional[dict] = None,
     fonte_reserva: bool = False,
+    usou_openrouter_fallback: bool = False,
 ) -> MissaModel:
     """Upsert da missa estruturada, publicando somente com Gauntlet aprovado."""
     data = _parse_data(missa_pydantic.data)
@@ -82,6 +83,10 @@ def persistir_missa(
         return existente
 
     aprovada = conferencia_publicavel(revisao_json)
+    status_processamento = "pendente_revisao" if fonte_reserva else ("concluido" if aprovada else "pendente_revisao")
+    # Trava: montagem total ou parcialmente pelo OpenRouter nunca publica direto.
+    if usou_openrouter_fallback:
+        status_processamento = "pendente_revisao"
     payload = dict(
         data=data,
         celebracao=missa_pydantic.titulo_celebracao,
@@ -101,7 +106,7 @@ def persistir_missa(
         # estruturado um PDF ou um texto de outra fonte. Fonte reserva (página
         # oficial sem datas) entra SEMPRE como pendente_revisao, mesmo que
         # aprovada na conferência — aguarda revisão humana antes de publicar.
-        status_processamento="pendente_revisao" if fonte_reserva else ("concluido" if aprovada else "pendente_revisao"),
+        status_processamento=status_processamento,
         revisao_json=revisao_json,
     )
 

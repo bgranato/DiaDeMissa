@@ -233,9 +233,11 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
     freios_gasto.liberar_credito()
 
     custo = _custo_no_intervalo(db, inicio)
+    usou_openrouter_fallback = bool(meta.get("usou_openrouter_fallback"))
     conf = {"conferida": meta["conferida"], "iteracoes": meta["iteracoes"],
             "custo_usd": custo, "divergencias_restantes": meta["divergencias_restantes"],
             "contrato": meta.get("contrato", {}),
+            "usou_openrouter_fallback": usou_openrouter_fallback,
             "fontes": {
                 "principal": {"tipo": "celular", "url": fonte_celular_url, "sha256": hash_pdf(pdf_bytes)},
                 "secundaria": (
@@ -254,14 +256,22 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
         m = persistir_missa(db, missa_pyd, pdf_hash=hash_pdf(pdf_bytes),
                             fonte_url=fonte_celular_url, pdf_bytes=None,
                             revisao_json={"conferencia": conf},
-                            fonte_reserva=fonte_reserva)
-        if fonte_reserva:
-            # Fonte reserva: mesmo aprovada na conferência, entra como
-            # pendente_revisao para revisão humana. O admin aprova via
-            # POST /admin/missas/{data}/aprovar quando não houver divergência crítica.
-            if m.status_processamento != "pendente_revisao":
-                raise RuntimeError("fonte reserva deveria ter ficado pendente_revisao")
-            logger.info("PENDENTE_REVISAO (fonte reserva) %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)
+                            fonte_reserva=fonte_reserva,
+                            usou_openrouter_fallback=usou_openrouter_fallback)
+        if usou_openrouter_fallback or fonte_reserva:
+            if usou_openrouter_fallback:
+                # Trava: missa montada (total ou parcialmente) pelo OpenRouter
+                # nunca publica direto — entra como pendente_revisao para
+                # revisão humana, mesmo que a conferência tenha convergido.
+                logger.warning("PENDENTE_REVISAO (openrouter fallback) %s (conferida, %d iter)",
+                               data_iso, meta["iteracoes"])
+            if fonte_reserva:
+                # Fonte reserva: mesmo aprovada na conferência, entra como
+                # pendente_revisao para revisão humana. O admin aprova via
+                # POST /admin/missas/{data}/aprovar quando não houver divergência crítica.
+                if m.status_processamento != "pendente_revisao":
+                    raise RuntimeError("fonte reserva deveria ter ficado pendente_revisao")
+                logger.info("PENDENTE_REVISAO (fonte reserva) %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)
             return {"data": data_iso, "resultado": "pendente_revisao", **conf}
         if m.status_processamento != "concluido":
             raise RuntimeError("conferência aprovada não satisfez o gate de persistência")
@@ -280,7 +290,8 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
     m = persistir_missa(db, missa_pyd, pdf_hash=hash_pdf(pdf_bytes),
                         fonte_url=fonte_celular_url, pdf_bytes=None,
                         revisao_json={"conferencia": conf},
-                        fonte_reserva=fonte_reserva)
+                        fonte_reserva=fonte_reserva,
+                        usou_openrouter_fallback=usou_openrouter_fallback)
     if m.status_processamento != "pendente_revisao":
         raise RuntimeError("montagem reprovada não foi retida pelo gate de persistência")
     _alerta(data_iso, f"Montagem NÃO convergiu ({meta['iteracoes']} iter) e não havia montagem boa. "

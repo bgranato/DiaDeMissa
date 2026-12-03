@@ -36,6 +36,12 @@ logger = logging.getLogger(__name__)
 # silenciosamente acima das três tentativas aprovadas para esta etapa.
 MAX_ITER_CONFERENCIA = max(1, min(int(os.getenv("CONFERENCIA_MAX_ITER", "3")), 3))
 
+# Sinaliza se alguma chamada do pipeline usou o OpenRouter como fallback de
+# retryable do Gemini (503/429/529 esgotados no primário + reserva). É resetado
+# a cada montagem em montar_com_conferencia e lido para incluir em `meta` e
+# forçar pendente_revisao no orquestrador de publicação.
+_usou_openrouter_fallback = False
+
 
 class ConferenciaIndisponivel(RuntimeError):
     """A fonte de verdade ou o crítico não pôde ser consultado.
@@ -118,16 +124,34 @@ async def _gerar(papel: str, system: str, user: str, pdf_bytes: bytes) -> str:
     modelo = _modelo(papel)
     pdf_provedor = _pdf_para_provedor(pdf_bytes)
     ehg = ("google/" in modelo) or ("gemini" in modelo.lower())
-    # O OpenRouter é compatibilidade para críticos Gemini configurados sobre um
-    # pipeline Anthropic. Quando o provedor escolhido é Gemini, ele tem
-    # precedência e usa a API direta mesmo que uma chave legada do OpenRouter
-    # permaneça no ambiente.
     provider = os.getenv("LLM_PROVIDER", "anthropic").lower()
-    if ehg and provider != "gemini" and os.getenv("OPENROUTER_API_KEY"):
-        from app.llm.openrouter_client import OpenRouterClient
-        return await OpenRouterClient().gerar(system, user, pdf_bytes=pdf_provedor, model=modelo, contexto=f"conv:{papel}")
+    contexto = f"conv:{papel}"
+    # Com LLM_PROVIDER=gemini, o GeminiClient é o primário: retry (até
+    # GEMINI_MAX_RETRIES em 503/429/529) + modelo de reserva (uma vez). Se ambos
+    # esgotarem em erro retentivo E houver OPENROUTER_API_KEY, o OpenRouter é o
+    # fallback de último recurso via on_retryable_fallback. Quando o provedor não
+    # é gemini, segue o cliente padrão (Anthropic etc.) — a condição antiga
+    # (provider != "gemini") que roteava direto para o OpenRouter foi removida.
+    if ehg and provider == "gemini" and os.getenv("OPENROUTER_API_KEY"):
+        from app.llm.factory import get_llm_client
+
+        async def _openrouter_fallback() -> str:
+            global _usou_openrouter_fallback
+            _usou_openrouter_fallback = True
+            from app.llm.openrouter_client import OpenRouterClient
+            return await OpenRouterClient(
+                model=os.getenv("OPENROUTER_MODEL_RESERVA", "nvidia/nemotron-3.5-super-vl:free"),
+            ).gerar(
+                system, user, pdf_bytes=pdf_provedor, model=None,
+                contexto=contexto + "_openrouter_fallback", referencia=None,
+            )
+
+        return await get_llm_client().gerar(
+            system, user, pdf_bytes=pdf_provedor, model=modelo,
+            contexto=contexto, on_retryable_fallback=_openrouter_fallback,
+        )
     from app.llm.factory import get_llm_client
-    return await get_llm_client().gerar(system, user, pdf_bytes=pdf_provedor, model=modelo, contexto=f"conv:{papel}")
+    return await get_llm_client().gerar(system, user, pdf_bytes=pdf_provedor, model=modelo, contexto=contexto)
 
 
 def _maior_valor_json(t: str):
@@ -607,6 +631,8 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
         raise ConferenciaIndisponivel(
             "PDF oficial versão Celebrante ausente; não há conferência secundária para publicar"
         )
+    global _usou_openrouter_fallback
+    _usou_openrouter_fallback = False
     mapa = gerar_mapa(pdf_bytes)                                   # passo 3
     missa = montar_com_mapa(pdf_bytes, texto_limpo, mapa, data_hint)  # passo 4 (+5 determ.)
 
@@ -631,6 +657,7 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
             return missa, {"conferida": True, "iteracoes": iteracoes,
                            "divergencias_restantes": divergencias, "mapa": mapa,
                            "contrato": _contrato_gauntlet(),
+                           "usou_openrouter_fallback": _usou_openrouter_fallback,
                            "fontes": {"principal": "celular", "secundaria": "celebrante" if not fonte_reserva else "ausente_fonte_reserva"}}
         if iteracoes >= MAX_ITER_CONFERENCIA:
             # Limite de correções atingido: ``divergencias`` acima é o check do
@@ -651,4 +678,5 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
     return missa, {"conferida": False, "iteracoes": iteracoes,
                    "divergencias_restantes": divergencias, "mapa": mapa,
                    "contrato": _contrato_gauntlet(),
+                   "usou_openrouter_fallback": _usou_openrouter_fallback,
                    "fontes": {"principal": "celular", "secundaria": "celebrante" if not fonte_reserva else "ausente_fonte_reserva"}}

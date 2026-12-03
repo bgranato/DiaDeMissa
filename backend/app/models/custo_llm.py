@@ -19,6 +19,7 @@ class CustoLLM(Base):
     contexto = Column(String(100), default="montagem_folheto")  # o que gerou o custo
     referencia = Column(String(50), nullable=True)              # ex.: data da missa
     modelo = Column(String(80), nullable=True)
+    provedor = Column(String(30), nullable=True)            # provedor que gerou o custo (ex.: "openrouter")
     tokens_entrada = Column(Integer, default=0, nullable=False)
     tokens_saida = Column(Integer, default=0, nullable=False)
     custo_usd = Column(Float, default=0.0, nullable=False)

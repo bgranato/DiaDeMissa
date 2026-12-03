@@ -16,7 +16,10 @@ from app.llm.base import LLMClient
 class OpenRouterClient(LLMClient):
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
         self.api_key = api_key or os.getenv("OPENROUTER_API_KEY", "")
-        self.model = model or os.getenv("MODELO_MAPA", "google/gemini-2.0-flash-001")
+        # Para o fallback de retryable do Gemini, o modelo vem de
+        # OPENROUTER_MODEL_RESERVA (default no código: nemotron-super-vl-free),
+        # não de MODELO_MAPA.
+        self.model = model or os.getenv("OPENROUTER_MODEL_RESERVA", "nvidia/nemotron-3.5-super-vl:free")
 
     async def gerar(self, system_prompt: str, user_prompt: str,
                     pdf_bytes: "bytes | None" = None, model: "str | None" = None,
@@ -57,7 +60,7 @@ class OpenRouterClient(LLMClient):
                     # preço aproximado do Gemini Flash; ajuste se trocar de modelo
                     custo = ent/1e6*0.10 + sai/1e6*0.40
                     print(f"[LLM] {modelo} · entrada={ent} tok · saída={sai} tok · ~US$ {custo:.4f}")
-                    registrar_custo_llm(modelo, ent, sai, custo, contexto=contexto, referencia=referencia)
+                    registrar_custo_llm(modelo, ent, sai, custo, contexto=contexto, referencia=referencia, provedor="openrouter")
                 except Exception:
                     pass
             return (data["choices"][0]["message"]["content"] or "").strip()

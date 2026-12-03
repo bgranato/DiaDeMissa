@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-from typing import Optional
+from typing import Optional, Callable, Awaitable
 
 from app.llm.base import LLMClient
 
@@ -52,7 +52,8 @@ class GeminiClient(LLMClient):
 
     async def gerar(self, system_prompt: str, user_prompt: str,
                     pdf_bytes: "bytes | None" = None, model: "str | None" = None,
-                    contexto: str = "montagem_folheto", referencia: "str | None" = None) -> str:
+                    contexto: str = "montagem_folheto", referencia: "str | None" = None,
+                    on_retryable_fallback: "Optional[Callable[[], Awaitable[str]]]" = None) -> str:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY não configurada (https://aistudio.google.com/app/apikey)")
         import httpx
@@ -128,11 +129,19 @@ class GeminiClient(LLMClient):
 
         # 2) Modelo de reserva: exatamente uma tentativa, somente se o primário
         #    esgotou as tentativas com erro retentivo (503/429/529). Se a reserva
-        #    também falhar (retentivo ou não), o erro propaga.
+        #    também falhar com erro retentivo E existir callback de fallback
+        #    (OpenRouter), chama o callback em vez de propagar. Erros 400/401/
+        #    403/500 (e qualquer erro sem callback) propagam — não publica.
         if not sucesso:
-            resp = await _post(modelo_fallback)
-            modelo_usado = modelo_fallback
-            sucesso = True
+            try:
+                resp = await _post(modelo_fallback)
+                modelo_usado = modelo_fallback
+                sucesso = True
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status in _RETRYABLE_STATUS and on_retryable_fallback is not None:
+                    return await on_retryable_fallback()
+                raise
 
         data = resp.json()
 
