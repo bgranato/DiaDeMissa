@@ -1,0 +1,101 @@
+........................................................................ [ 20%]
+..................................................sssss................. [ 41%]
+.....................F.F................................................ [ 61%]
+........................................................................ [ 82%]
+..............................................................s          [100%]
+=================================== FAILURES ===================================
+_________________ test_data_da_reserva_pdf_extrai_data_da_capa _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x117bc3d10>
+
+    def test_data_da_reserva_pdf_extrai_data_da_capa(monkeypatch):
+        """Extrai a data da capa do PDF fixo via regex '(\\d{1,2}) de (...) de (\\d{4})'."""
+        conteudo = PDF_RESERVA.read_bytes()
+    
+        def _baixar(*args, **kwargs):
+            class _Resp:
+                content = conteudo
+    
+                def raise_for_status(self):
+                    pass
+    
+            class _Client:
+                def __enter__(self):
+                    return self
+    
+                def __exit__(self, *args):
+                    return False
+    
+                def get(self, url):
+                    return _Resp()
+    
+            return _Client()
+    
+        monkeypatch.setattr(download_mod.httpx, "Client", _baixar)
+        data = _data_da_reserva_pdf()
+>       assert data == date(2026, 12, 1), f"esperava 2026-12-01, veio {data}"
+E       AssertionError: esperava 2026-12-01, veio None
+E       assert None == datetime.date(2026, 12, 1)
+E        +  where datetime.date(2026, 12, 1) = date(2026, 12, 1)
+
+backend/tests/test_fonte_reserva.py:89: AssertionError
+___________ test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf ___________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x117bc0710>
+
+    def test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf(monkeypatch):
+        """HTML vazio -> datas_disponiveis vazio -> fonte reserva do PDF fixo."""
+        conteudo = PDF_RESERVA.read_bytes()
+    
+        def _baixar(*args, **kwargs):
+            class _Resp:
+                content = conteudo
+    
+                def raise_for_status(self):
+                    pass
+    
+            class _Client:
+                def __enter__(self):
+                    return self
+    
+                def __exit__(self, *args):
+                    return False
+    
+                def get(self, url):
+                    return _Resp()
+    
+            return _Client()
+    
+        monkeypatch.setattr(download_mod.httpx, "Client", _baixar)
+    
+        # HTML sem nenhum link de folheto
+        html = "<html><body>sem folheto aqui</body></html>"
+        datas = datas_disponiveis_ou_reserva(html)
+>       assert datas == [date(2026, 12, 1)], f"esperava [2026-12-01], veio {datas}"
+E       AssertionError: esperava [2026-12-01], veio []
+E       assert [] == [datetime.date(2026, 12, 1)]
+E         
+E         Right contains one more item: datetime.date(2026, 12, 1)
+E         Use -v to get more diff
+
+backend/tests/test_fonte_reserva.py:149: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  app.pipeline.download:download.py:198 Fonte reserva (Loreto Celular) indisponível (https://www.loreto.org.br/folheto-da-missa/): '_Resp' object has no attribute 'text'
+=============================== warnings summary ===============================
+backend/.venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:284: 10 warnings
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:284: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.7/migration/
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning)
+
+backend/.venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854: DeprecationWarning: 'crypt' is deprecated and slated for removal in Python 3.13
+    from crypt import crypt as _crypt
+
+backend/tests/test_security_optional.py::test_token_aceita_id_numerico_e_grava_sub_como_texto
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/jose/jwt.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = timegm(datetime.utcnow().utctimetuple())
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED backend/tests/test_fonte_reserva.py::test_data_da_reserva_pdf_extrai_data_da_capa
+FAILED backend/tests/test_fonte_reserva.py::test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf
+2 failed, 343 passed, 6 skipped, 12 warnings in 10.67s

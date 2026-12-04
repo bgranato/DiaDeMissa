@@ -80,7 +80,7 @@ class GeminiClient(LLMClient):
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": _partes()}],
                 "generationConfig": {
-                    "maxOutputTokens": int(os.getenv("GEMINI_MAX_TOKENS", "8192")),
+                    "maxOutputTokens": int(os.getenv("GEMINI_MAX_TOKENS", "65536")),
                     "temperature": 0.0,
                 },
             }

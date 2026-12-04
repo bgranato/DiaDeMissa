@@ -177,28 +177,15 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
             db.add(existente); db.commit()
         return {"data": data_iso, "resultado": "bloqueado_por_freio", "conferida": False,
                 "iteracoes": 0, "custo_usd": 0.0, "motivo": motivo}
-    # Cache de não-convergência (opção B): se esta mesma missa (mesmos PDFs e
-    # mesma config) já NÃO convergiu há pouco, devolver o veredito SEM gastar LLM.
-    # Rodado ANTES de registrar_tentativa: retry gratuito não consome o teto diário
-    # de tentativas (só execução real paga consome).
+    # Item 3b: o cache "não convergido" NÃO bloqueia novas tentativas. Cada
+    # rodada (respeitando o freio de tentativas do dia) remonta o pipeline e
+    # chama o LLM de novo até convergir. Os hashes ainda são computados para
+    # gravar o veredito em auditoria, mas nunca são lidos para short-circuitar.
     from app.pipeline.download import hash_pdf
     pdf_hash = hash_pdf(pdf_bytes)
-    # Fonte reserva (só Celular) não traz Celebrante; o marcador vazio mantém o
-    # cache de não-convergência sem quebrar o hash do arquivo secundário (None).
+    # Fonte reserva (só Celular) não traz Celebrante; o marcador vazio mantém
+    # o hash do arquivo secundário (None).
     celeb_hash = hash_pdf(pdf_celebrante_bytes) if pdf_celebrante_bytes else ""
-    cache_naoconv = _ler_cache_naoconv(data_iso, pdf_hash, celeb_hash)
-    if cache_naoconv:
-        # Replica o veredito real: se há montagem boa no ar, o resultado foi
-        # reprovada_mantida; senão, pendente_revisao. Sem chamadas LLM.
-        resultado_cache = "reprovada_mantida" if boa_existe else "pendente_revisao"
-        logger.warning("REUTILIZADO cache não-convergido para %s (%d iter, %d divs) — sem chamada LLM",
-                       data_iso, cache_naoconv["iteracoes"], len(cache_naoconv["divergencias_restantes"]))
-        return {
-            "data": data_iso, "resultado": resultado_cache,
-            "conferida": False, "iteracoes": cache_naoconv["iteracoes"],
-            "divergencias_restantes": cache_naoconv["divergencias_restantes"],
-            "custo_usd": 0.0, "do_cache": True,
-        }
 
     freios_gasto.registrar_tentativa(data_iso)
 
@@ -258,20 +245,13 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
                             revisao_json={"conferencia": conf},
                             fonte_reserva=fonte_reserva,
                             usou_openrouter_fallback=usou_openrouter_fallback)
-        if usou_openrouter_fallback or fonte_reserva:
-            if usou_openrouter_fallback:
-                # Trava: missa montada (total ou parcialmente) pelo OpenRouter
-                # nunca publica direto — entra como pendente_revisao para
-                # revisão humana, mesmo que a conferência tenha convergido.
-                logger.warning("PENDENTE_REVISAO (openrouter fallback) %s (conferida, %d iter)",
-                               data_iso, meta["iteracoes"])
-            if fonte_reserva:
-                # Fonte reserva: mesmo aprovada na conferência, entra como
-                # pendente_revisao para revisão humana. O admin aprova via
-                # POST /admin/missas/{data}/aprovar quando não houver divergência crítica.
-                if m.status_processamento != "pendente_revisao":
-                    raise RuntimeError("fonte reserva deveria ter ficado pendente_revisao")
-                logger.info("PENDENTE_REVISAO (fonte reserva) %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)
+        if fonte_reserva:
+            # Fonte reserva: mesmo aprovada na conferência, entra como
+            # pendente_revisao para revisão humana. O admin aprova via
+            # POST /admin/missas/{data}/aprovar quando não houver divergência crítica.
+            if m.status_processamento != "pendente_revisao":
+                raise RuntimeError("fonte reserva deveria ter ficado pendente_revisao")
+            logger.info("PENDENTE_REVISAO (fonte reserva) %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)
             return {"data": data_iso, "resultado": "pendente_revisao", **conf}
         if m.status_processamento != "concluido":
             raise RuntimeError("conferência aprovada não satisfez o gate de persistência")

@@ -204,6 +204,33 @@ def _extrair_json(txt: str) -> dict:
     return obj
 
 
+def _gerar_json_com_retry(papel: str, system: str, user: str, pdf_bytes: bytes,
+                          tentativas: int = 3) -> dict:
+    """Gera e extrai JSON, repetindo a MESMA chamada até `tentativas` vezes
+    quando o JSON vier inválido ou truncado.
+
+    Item 2c: se o JSON vier inválido, repete a mesma chamada até 2 vezes (3
+    tentativas no total) antes de desistir da iteração.
+    Item 2d: registra no log qual chamada (`papel`) falhou, em qual tentativa e
+    o motivo, antes de regenerar. Esgotadas as tentativas, propaga o erro
+    original para o chamador (``conferir``/_corrigir``) decidir o veredito.
+    """
+    ultimo_erro: Exception | None = None
+    for tentativa in range(1, tentativas + 1):
+        try:
+            bruto = _run_coro(_gerar(papel, system, user, pdf_bytes))
+            return _extrair_json(bruto)
+        except (json.JSONDecodeError, ValueError) as erro:
+            ultimo_erro = erro
+            logger.warning(
+                "JSON inválido na chamada %s (tentativa %d/%d): %s",
+                papel, tentativa, tentativas, str(erro)[:200])
+            if tentativa < tentativas:
+                continue
+            raise
+    raise ultimo_erro  # p/ type-checker (não é alcançável)
+
+
 # ------------------------------------------------------------------- passo 3: MAPA
 SYSTEM_MAPA = (
     "Você é um analista de conteúdo litúrgico católico. NÃO monta a missa: apenas "
@@ -567,7 +594,7 @@ def conferir(pdf_bytes: bytes, missa: Missa) -> list[dict]:
     """Passo 6 — crítica independente; indisponibilidade nunca aprova a missa."""
     try:
         user = INSTR_CONF + "\n\n=== MONTAGEM (JSON) ===\n" + _montagem_json(missa)
-        data = _extrair_json(_run_coro(_gerar("conferente", SYSTEM_CONF, user, pdf_bytes)))
+        data = _gerar_json_com_retry("conferente", SYSTEM_CONF, user, pdf_bytes)
         divergencias = data.get("divergencias")
         if not isinstance(divergencias, list):
             raise ValueError("resposta do conferente sem lista de divergências")
@@ -603,8 +630,8 @@ def _corrigir(pdf_bytes: bytes, texto_limpo: str, mapa: dict, missa: Missa,
         + "\n=== DIVERGÊNCIAS A CORRIGIR ===\n" + divs
         + "\nDevolva o JSON COMPLETO da missa já corrigido. Só o JSON."
     )
-    bruto = _limpar_cercas(_run_coro(_gerar("montagem", SYSTEM_PROMPT, user, pdf_bytes)))
-    nova = _montar_missa(json.loads(bruto))
+    dados = _gerar_json_com_retry("montagem", SYSTEM_PROMPT, user, pdf_bytes)
+    nova = _montar_missa(dados)
     _corrigir_posicao_refrao(nova, texto_limpo)
     _inserir_repeticoes_estrofes(nova, texto_limpo)
     _limpar_numero_estrofe_orfao(nova)

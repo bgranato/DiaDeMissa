@@ -1,0 +1,216 @@
+........................................................................ [ 20%]
+..................................................sssss................. [ 40%]
+.....................F.F................................................ [ 60%]
+........................................................................ [ 81%]
+.....F............................................................s      [100%]
+=================================== FAILURES ===================================
+_________________ test_data_da_reserva_pdf_extrai_data_da_capa _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1147a4ce0>
+
+    def test_data_da_reserva_pdf_extrai_data_da_capa(monkeypatch):
+        """Extrai a data da capa do PDF fixo via regex '(\\d{1,2}) de (...) de (\\d{4})'."""
+        conteudo = PDF_RESERVA.read_bytes()
+    
+        def _baixar(*args, **kwargs):
+            class _Resp:
+                content = conteudo
+    
+                def raise_for_status(self):
+                    pass
+    
+            class _Client:
+                def __enter__(self):
+                    return self
+    
+                def __exit__(self, *args):
+                    return False
+    
+                def get(self, url):
+                    return _Resp()
+    
+            return _Client()
+    
+        monkeypatch.setattr(download_mod.httpx, "Client", _baixar)
+        data = _data_da_reserva_pdf()
+>       assert data == date(2026, 12, 1), f"esperava 2026-12-01, veio {data}"
+E       AssertionError: esperava 2026-12-01, veio None
+E       assert None == datetime.date(2026, 12, 1)
+E        +  where datetime.date(2026, 12, 1) = date(2026, 12, 1)
+
+backend/tests/test_fonte_reserva.py:89: AssertionError
+___________ test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf ___________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x11477c2c0>
+
+    def test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf(monkeypatch):
+        """HTML vazio -> datas_disponiveis vazio -> fonte reserva do PDF fixo."""
+        conteudo = PDF_RESERVA.read_bytes()
+    
+        def _baixar(*args, **kwargs):
+            class _Resp:
+                content = conteudo
+    
+                def raise_for_status(self):
+                    pass
+    
+            class _Client:
+                def __enter__(self):
+                    return self
+    
+                def __exit__(self, *args):
+                    return False
+    
+                def get(self, url):
+                    return _Resp()
+    
+            return _Client()
+    
+        monkeypatch.setattr(download_mod.httpx, "Client", _baixar)
+    
+        # HTML sem nenhum link de folheto
+        html = "<html><body>sem folheto aqui</body></html>"
+        datas = datas_disponiveis_ou_reserva(html)
+>       assert datas == [date(2026, 12, 1)], f"esperava [2026-12-01], veio {datas}"
+E       AssertionError: esperava [2026-12-01], veio []
+E       assert [] == [datetime.date(2026, 12, 1)]
+E         
+E         Right contains one more item: datetime.date(2026, 12, 1)
+E         Use -v to get more diff
+
+backend/tests/test_fonte_reserva.py:149: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  app.pipeline.download:download.py:198 Fonte reserva (Loreto Celular) indisponível (https://www.loreto.org.br/folheto-da-missa/): '_Resp' object has no attribute 'text'
+_______________ test_missa_via_openrouter_entra_pendente_revisao _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x120729130>
+
+    def test_missa_via_openrouter_entra_pendente_revisao(monkeypatch):
+        from app.services.persist_missa import persistir_missa
+    
+        Session = _monta_db_sessao(monkeypatch)
+    
+        # Conferencia aprovada (gate do Gauntlet) — sem o mock, nao passaria.
+        monkeypatch.setattr("app.services.persist_missa.conferencia_publicavel",
+                            lambda _revisao: True)
+        # Auditoria sem critica critica (nao muda o status).
+        monkeypatch.setattr("app.services.auditor_missa.auditar_missa",
+                            lambda _missa: SimpleNamespace(tem_critica=False))
+    
+        revisao_json = {
+            "conferencia": {
+                "conferida": True,
+                "divergencias_restantes": [],
+                "contrato": {"referencia": "PDF oficial", "metrica": "zero divergencias",
+                             "limite_iteracoes": 3, "papeis": {
+                                 "construtor": "x", "critico": "y", "referencia": "z"},
+                             "fora_do_escopo": []},
+            }
+        }
+    
+        missa_pyd = SimpleNamespace(
+            data="2026-12-06",
+            titulo_celebracao="23º Domingo do Tempo Comum",
+            descricao="descricao",
+            ano_liturgico="C",
+            categoria="domingo",
+            observacoes=None,
+            creditos_cantos=None,
+            palavra_do_dia=None,
+            blocos=[],
+        )
+    
+        db = Session()
+        try:
+            missa = persistir_missa(db, missa_pyd, pdf_hash="abc123",
+                                    fonte_url="https://exemplo/folheto.pdf",
+                                    revisao_json=revisao_json,
+                                    fonte_reserva=False,
+                                    usou_openrouter_fallback=True)
+        finally:
+            db.close()
+    
+>       assert missa.status_processamento == "pendente_revisao"
+E       AssertionError: assert 'concluido' == 'pendente_revisao'
+E         
+E         - pendente_revisao
+E         + concluido
+
+backend/tests/test_openrouter_fallback.py:240: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    app.services.persist_missa:persist_missa.py:211 Falha ao notificar 'missa disponível' 2026-12-06 (não bloqueante)
+Traceback (most recent call last):
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/base.py", line 1967, in _exec_single_context
+    self.dialect.do_execute(
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/default.py", line 924, in do_execute
+    cursor.execute(statement, parameters)
+sqlite3.OperationalError: no such table: usuarios
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/app/services/persist_missa.py", line 208, in persistir_missa
+    notificar_missa_disponivel(db, missa)
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/app/services/notif_missa_disponivel.py", line 51, in notificar_missa_disponivel
+    .all()
+     ^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/orm/query.py", line 2673, in all
+    return self._iter().all()  # type: ignore
+           ^^^^^^^^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/orm/query.py", line 2827, in _iter
+    result: Union[ScalarResult[_T], Result[_T]] = self.session.execute(
+                                                  ^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/orm/session.py", line 2351, in execute
+    return self._execute_internal(
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/orm/session.py", line 2236, in _execute_internal
+    result: Result[Any] = compile_state_cls.orm_execute_statement(
+                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/orm/context.py", line 293, in orm_execute_statement
+    result = conn.execute(
+             ^^^^^^^^^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/base.py", line 1418, in execute
+    return meth(
+           ^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/sql/elements.py", line 515, in _execute_on_connection
+    return connection._execute_clauseelement(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/base.py", line 1640, in _execute_clauseelement
+    ret = self._execute_context(
+          ^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/base.py", line 1846, in _execute_context
+    return self._exec_single_context(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/base.py", line 1986, in _exec_single_context
+    self._handle_dbapi_exception(
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/base.py", line 2353, in _handle_dbapi_exception
+    raise sqlalchemy_exception.with_traceback(exc_info[2]) from e
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/base.py", line 1967, in _exec_single_context
+    self.dialect.do_execute(
+  File "/Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/sqlalchemy/engine/default.py", line 924, in do_execute
+    cursor.execute(statement, parameters)
+sqlalchemy.exc.OperationalError: (sqlite3.OperationalError) no such table: usuarios
+[SQL: SELECT usuarios.id AS usuarios_id, usuarios.nome AS usuarios_nome, usuarios.email AS usuarios_email, usuarios.celular AS usuarios_celular, usuarios.senha_hash AS usuarios_senha_hash, usuarios.provider AS usuarios_provider, usuarios.provider_id AS usuarios_provider_id, usuarios.igreja AS usuarios_igreja, usuarios.is_admin AS usuarios_is_admin, usuarios.status AS usuarios_status, usuarios.reset_token AS usuarios_reset_token, usuarios.reset_token_expira AS usuarios_reset_token_expira, usuarios.meta_missas_mensal AS usuarios_meta_missas_mensal, usuarios.data_criacao AS usuarios_data_criacao, usuarios.data_atualizacao AS usuarios_data_atualizacao 
+FROM usuarios LEFT OUTER JOIN preferencias_usuario ON preferencias_usuario.usuario_id = usuarios.id 
+WHERE usuarios.email IS NOT NULL AND (usuarios.status = ? OR usuarios.status IS NULL) AND (preferencias_usuario.alerta_missa_email IS 1 OR preferencias_usuario.id IS NULL)]
+[parameters: ('ativo',)]
+(Background on this error at: https://sqlalche.me/e/20/e3q8)
+=============================== warnings summary ===============================
+backend/.venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:284: 10 warnings
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:284: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.7/migration/
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning)
+
+backend/.venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854: DeprecationWarning: 'crypt' is deprecated and slated for removal in Python 3.13
+    from crypt import crypt as _crypt
+
+backend/tests/test_security_optional.py::test_token_aceita_id_numerico_e_grava_sub_como_texto
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/jose/jwt.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = timegm(datetime.utcnow().utctimetuple())
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED backend/tests/test_fonte_reserva.py::test_data_da_reserva_pdf_extrai_data_da_capa
+FAILED backend/tests/test_fonte_reserva.py::test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf
+FAILED backend/tests/test_openrouter_fallback.py::test_missa_via_openrouter_entra_pendente_revisao
+3 failed, 346 passed, 6 skipped, 12 warnings in 7.36s

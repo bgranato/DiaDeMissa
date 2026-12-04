@@ -84,9 +84,10 @@ def persistir_missa(
 
     aprovada = conferencia_publicavel(revisao_json)
     status_processamento = "pendente_revisao" if fonte_reserva else ("concluido" if aprovada else "pendente_revisao")
-    # Trava: montagem total ou parcialmente pelo OpenRouter nunca publica direto.
-    if usou_openrouter_fallback:
-        status_processamento = "pendente_revisao"
+    # Item 3a: montagem aprovada na conferência (Gemini ou OpenRouter) publica
+    # direto (concluido). A trava anterior forçava pendente_revisao quando
+    # usou_openrouter_fallback; removida por decisão de produto (04/12) — o
+    # revisor automático aprovou, não há mais bloqueio por provedor.
     payload = dict(
         data=data,
         celebracao=missa_pydantic.titulo_celebracao,

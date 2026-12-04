@@ -39,11 +39,16 @@ class OpenRouterClient(LLMClient):
             user_content = user_prompt
         payload = {
             "model": modelo,
-            "max_tokens": int(os.getenv("OPENROUTER_MAX_TOKENS", "32000")),
+            "max_tokens": int(os.getenv("OPENROUTER_MAX_TOKENS", "65536")),
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
+            # Item 2b: pede JSON estruturado ao provedor quando ele aceitar
+            # (response_format). Modelos OpenAI-compatíveis que não suportam
+            # ignoram ou rejeitam; o retry do revisor (item 2c) e o fallback
+            # seguem o fluxo normal em caso de erro.
+            "response_format": {"type": "json_object"},
         }
         headers = {"Authorization": f"Bearer {self.api_key}", "content-type": "application/json"}
         _timeout = float(os.getenv("OPENROUTER_HTTP_TIMEOUT", "600"))
