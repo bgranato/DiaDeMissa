@@ -172,7 +172,7 @@ def test_gemini_400_nao_troca_de_provedor(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 4) Misa via OpenRouter  →  pendente_revisao (trava de publicacao)
+# 4) Misa via OpenRouter convergido  →  concluido (sem trava de publicacao)
 # ---------------------------------------------------------------------------
 def _monta_db_sessao(monkeypatch):
     from sqlalchemy import create_engine
@@ -192,7 +192,7 @@ def _monta_db_sessao(monkeypatch):
     return Session
 
 
-def test_missa_via_openrouter_entra_pendente_revisao(monkeypatch):
+def test_missa_via_openrouter_convergido_entra_concluido(monkeypatch):
     from app.services.persist_missa import persistir_missa
 
     Session = _monta_db_sessao(monkeypatch)
@@ -237,7 +237,7 @@ def test_missa_via_openrouter_entra_pendente_revisao(monkeypatch):
     finally:
         db.close()
 
-    assert missa.status_processamento == "pendente_revisao"
+    assert missa.status_processamento == "concluido"
 
 
 def test_missa_sem_openrouter_aprovada_entra_concluido(monkeypatch):
