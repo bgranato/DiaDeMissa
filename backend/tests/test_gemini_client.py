@@ -198,3 +198,154 @@ def test_gemini_400_nao_repete_nem_fallback(monkeypatch):
 
     assert len(chamadas) == 1  # sem repetição
     assert custos == []  # não chegou a registrar custo
+
+
+# ---------------------------------------------------------------------------
+# TAREFA 29 item 2a: erros de rede/timeout do Gemini acionam o OpenRouter
+# ---------------------------------------------------------------------------
+def test_gemini_readtimeout_aciona_openrouter(monkeypatch):
+    """ReadTimeout do Gemini (3x primário + 1x reserva) → callback OpenRouter → texto."""
+    import asyncio
+    import httpx
+    from app.llm import openrouter_client as or_mod
+    from app.services import custo_llm_service
+
+    async def _no_sleep(*_a, **_k):
+        return None
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+
+    or_chamadas: list = []
+
+    class _OpenRouter:
+        def __init__(self, api_key=None, model=None):
+            self.model_construct = model
+
+        async def gerar(self, system_prompt, user_prompt, pdf_bytes=None,
+                        model=None, contexto="montagem_folheto", referencia=None):
+            or_chamadas.append({
+                "model_construct": self.model_construct,
+                "model": model,
+                "contexto": contexto,
+                "referencia": referencia,
+                "pdf": bool(pdf_bytes),
+            })
+            return "TEXTO_OPENROUTER"
+
+    monkeypatch.setattr(or_mod, "OpenRouterClient", _OpenRouter)
+    monkeypatch.setattr(custo_llm_service, "registrar_custo_llm", lambda **_kwargs: None)
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-principal-teste")
+    monkeypatch.setenv("GEMINI_MODEL_FALLBACK", "gemini-reserva-teste")
+
+    sistema, pedido, pdf = "sistema", "pedido", b"%PDF-teste"
+
+    async def callback():
+        return await or_mod.OpenRouterClient(
+            model="nvidia/nemotron-3.5-super-vl:free",
+        ).gerar(sistema, pedido, pdf_bytes=pdf, model=None,
+                contexto="conv:mapa_openrouter_fallback", referencia=None)
+
+    # Mock de httpx: ReadTimeout em todas as chamadas (3 primário + 1 reserva),
+    # forçando o callback de fallback (OpenRouter).
+    request = httpx.Request("POST", "https://example.com/generateContent")
+    chamadas: list = []
+
+    class _Cliente:
+        def __init__(self, **kwargs):
+            chamadas.append(kwargs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, url, **kwargs):
+            raise httpx.ReadTimeout("leitura esgotada", request=request)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Cliente)
+
+    resposta = asyncio.run(GeminiClient(
+        api_key="chave-de-teste", model="gemini-principal-teste",
+    ).gerar(sistema, pedido, pdf_bytes=pdf, on_retryable_fallback=callback))
+
+    assert resposta == "TEXTO_OPENROUTER"
+    # 3 tentativas no primário + 1 na reserva, todas ReadTimeout.
+    assert len(chamadas) == 4
+    # OpenRouter acionado exatamente uma vez, pelo callback de fallback.
+    assert len(or_chamadas) == 1
+    assert or_chamadas[0]["model_construct"] == "nvidia/nemotron-3.5-super-vl:free"
+    assert or_chamadas[0]["contexto"] == "conv:mapa_openrouter_fallback"
+    assert or_chamadas[0]["pdf"] is True
+
+
+def test_gemini_connecterror_aciona_openrouter(monkeypatch):
+    """ConnectError do Gemini (3x primário + 1x reserva) → callback OpenRouter → texto."""
+    import asyncio
+    import httpx
+    from app.llm import openrouter_client as or_mod
+    from app.services import custo_llm_service
+
+    async def _no_sleep(*_a, **_k):
+        return None
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+
+    or_chamadas: list = []
+
+    class _OpenRouter:
+        def __init__(self, api_key=None, model=None):
+            self.model_construct = model
+
+        async def gerar(self, system_prompt, user_prompt, pdf_bytes=None,
+                        model=None, contexto="montagem_folheto", referencia=None):
+            or_chamadas.append({
+                "model_construct": self.model_construct,
+                "model": model,
+                "contexto": contexto,
+                "referencia": referencia,
+                "pdf": bool(pdf_bytes),
+            })
+            return "TEXTO_OPENROUTER"
+
+    monkeypatch.setattr(or_mod, "OpenRouterClient", _OpenRouter)
+    monkeypatch.setattr(custo_llm_service, "registrar_custo_llm", lambda **_kwargs: None)
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-principal-teste")
+    monkeypatch.setenv("GEMINI_MODEL_FALLBACK", "gemini-reserva-teste")
+
+    sistema, pedido, pdf = "sistema", "pedido", b"%PDF-teste"
+
+    async def callback():
+        return await or_mod.OpenRouterClient(
+            model="nvidia/nemotron-3.5-super-vl:free",
+        ).gerar(sistema, pedido, pdf_bytes=pdf, model=None,
+                contexto="conv:mapa_openrouter_fallback", referencia=None)
+
+    # Mock de httpx: ConnectError em todas as chamadas (3 primário + 1 reserva),
+    # forçando o callback de fallback (OpenRouter).
+    request = httpx.Request("POST", "https://example.com/generateContent")
+    chamadas: list = []
+
+    class _Cliente:
+        def __init__(self, **kwargs):
+            chamadas.append(kwargs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, url, **kwargs):
+            raise httpx.ConnectError("erro de conexao", request=request)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _Cliente)
+
+    resposta = asyncio.run(GeminiClient(
+        api_key="chave-de-teste", model="gemini-principal-teste",
+    ).gerar(sistema, pedido, pdf_bytes=pdf, on_retryable_fallback=callback))
+
+    assert resposta == "TEXTO_OPENROUTER"
+    assert len(chamadas) == 4  # 3 no primário + 1 na reserva
+    assert len(or_chamadas) == 1  # OpenRouter pelo callback
+    assert or_chamadas[0]["model_construct"] == "nvidia/nemotron-3.5-super-vl:free"

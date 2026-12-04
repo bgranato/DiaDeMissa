@@ -51,7 +51,7 @@ class OpenRouterClient(LLMClient):
             "response_format": {"type": "json_object"},
         }
         headers = {"Authorization": f"Bearer {self.api_key}", "content-type": "application/json"}
-        _timeout = float(os.getenv("OPENROUTER_HTTP_TIMEOUT", "600"))
+        _timeout = float(os.getenv("OPENROUTER_HTTP_TIMEOUT", "900"))
         async with httpx.AsyncClient(timeout=_timeout) as client:
             resp = await client.post("https://openrouter.ai/api/v1/chat/completions",
                                      headers=headers, json=payload)

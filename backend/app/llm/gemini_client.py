@@ -10,7 +10,7 @@ Config via env:
   GEMINI_API_KEY            — obrigatória (https://aistudio.google.com/app/apikey, free)
   GEMINI_MODEL              — opcional (default: gemini-3.6-flash)
   GEMINI_MAX_TOKENS         — opcional (default: 8192)
-  GEMINI_HTTP_TIMEOUT       — opcional (default: 600s)
+  GEMINI_HTTP_TIMEOUT       — opcional (default: 900s)
 
 Endpoint: ``https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent``
 Multimodal PDF: passa como ``inline_data`` com mime_type ``application/pdf`` (≤ 50 MB).
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import httpx
 import os
 from typing import Optional, Callable, Awaitable
 
@@ -38,6 +39,16 @@ from app.llm.base import LLMClient
 # Status HTTP que disparam retry com backoff exponencial (apenas estes).
 # Outros erros >= 400 (ex.: 400) não repetem nem acionam o modelo de reserva.
 _RETRYABLE_STATUS = frozenset({503, 429, 529})
+
+# Exceções de rede/timeout do httpx que também contam como falha retentiva:
+# repetem no primário e, ao esgotar, acionam o modelo de reserva / callback OpenRouter.
+_RETRYABLE_EXCEPTIONS = (
+    httpx.ReadTimeout,
+    httpx.ConnectError,
+    httpx.TimeoutException,
+    httpx.RemoteProtocolError,
+    httpx.PoolTimeout,
+)
 
 
 class GeminiClient(LLMClient):
@@ -87,7 +98,7 @@ class GeminiClient(LLMClient):
 
         async def _post(modelo_atual):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo_atual}:generateContent"
-            _timeout = float(os.getenv("GEMINI_HTTP_TIMEOUT", "600"))
+            _timeout = float(os.getenv("GEMINI_HTTP_TIMEOUT", "900"))
             async with httpx.AsyncClient(timeout=_timeout) as client:
                 resp = await client.post(
                     url,
@@ -107,20 +118,24 @@ class GeminiClient(LLMClient):
         resp = None
 
         # 1) Modelo principal: até max_tentativas, repetindo somente 503/429/529
-        #    com backoff exponencial (1s, 2s, 4s ...). Outros erros >= 400
-        #    (ex.: 400) não repetem nem acionam o modelo de reserva.
+        #    com backoff exponencial (1s, 2s, 4s ...) e erros de rede/timeout
+        #    (ReadTimeout, ConnectError, etc.) que também contam como retentivos.
+        #    Outros erros >= 400 (ex.: 400) não repetem nem acionam a reserva.
         for tentativa in range(1, max_tentativas + 1):
             try:
                 resp = await _post(modelo_primario)
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code
-                if status in _RETRYABLE_STATUS and tentativa < max_tentativas:
+            except (*_RETRYABLE_EXCEPTIONS, httpx.HTTPStatusError) as exc:
+                if isinstance(exc, httpx.HTTPStatusError):
+                    status = exc.response.status_code
+                    if status not in _RETRYABLE_STATUS:
+                        # 400, 401, 403, 500 etc.: propaga imediatamente, sem fallback.
+                        raise
+                    # 503/429/529: repete enquanto houver tentativa.
+                if tentativa < max_tentativas:
                     await asyncio.sleep(2 ** (tentativa - 1))
                     continue
-                if status not in _RETRYABLE_STATUS:
-                    # 400, 401, 403, 500 etc.: propaga imediatamente, sem fallback.
-                    raise
-                # Esgotou tentativas do primário com erro retentivo → tenta reserva.
+                # Esgotou tentativas do primário com erro retentivo
+                # (rede/timeout ou 503/429/529) → tenta o modelo de reserva.
                 break
             else:
                 modelo_usado = modelo_primario
@@ -128,19 +143,25 @@ class GeminiClient(LLMClient):
                 break
 
         # 2) Modelo de reserva: exatamente uma tentativa, somente se o primário
-        #    esgotou as tentativas com erro retentivo (503/429/529). Se a reserva
-        #    também falhar com erro retentivo E existir callback de fallback
-        #    (OpenRouter), chama o callback em vez de propagar. Erros 400/401/
-        #    403/500 (e qualquer erro sem callback) propagam — não publica.
+        #    esgotou as tentativas com erro retentivo (503/429/529 ou rede/timeout).
+        #    Se a reserva também falhar com erro retentivo E existir callback de
+        #    fallback (OpenRouter), chama o callback em vez de propagar. Erros
+        #    400/401/403/500 (e qualquer erro sem callback) propagam — não publica.
         if not sucesso:
             try:
                 resp = await _post(modelo_fallback)
                 modelo_usado = modelo_fallback
                 sucesso = True
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code
-                if status in _RETRYABLE_STATUS and on_retryable_fallback is not None:
+            except (*_RETRYABLE_EXCEPTIONS, httpx.HTTPStatusError) as exc:
+                if isinstance(exc, httpx.HTTPStatusError):
+                    status = exc.response.status_code
+                    if status not in _RETRYABLE_STATUS:
+                        # 400, 401, 403, 500 etc.: propaga imediatamente, sem fallback.
+                        raise
+                    # 503/429/529: troca para OpenRouter se houver callback.
+                if on_retryable_fallback is not None:
                     return await on_retryable_fallback()
+                # Erro retentivo na reserva sem callback: propaga, não publica.
                 raise
 
         data = resp.json()

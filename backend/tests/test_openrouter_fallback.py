@@ -277,3 +277,39 @@ def test_missa_sem_openrouter_aprovada_entra_concluido(monkeypatch):
         db.close()
 
     assert missa.status_processamento == "concluido"
+
+
+# ---------------------------------------------------------------------------
+# 5) OpenRouter também com timeout  →  não publica e próxima rodada tenta
+# ---------------------------------------------------------------------------
+def test_openrouter_timeout_nao_publica_tenta_proxima_rodada(monkeypatch):
+    """Gemini esgotado (503) → OpenRouter também estoura timeout → erro propaga,
+    não publica; a rodada seguinte retry."""
+    import httpx
+
+    gravador: list = []
+    _mock_httpx_sempre(503, monkeypatch, gravador)
+    or_chamadas = _mock_openrouter(
+        monkeypatch,
+        excecao=httpx.ReadTimeout(
+            "openrouter timeout",
+            request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"),
+        ),
+    )
+    _custo_noop(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "chave-de-teste")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-principal-teste")
+
+    sistema, pedido, pdf = "sistema", "pedido", b"%PDF-teste"
+
+    async def callback():
+        return await or_mod.OpenRouterClient().gerar(sistema, pedido, pdf_bytes=pdf)
+
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(GeminiClient(
+            api_key="chave-de-teste", model="gemini-principal-teste",
+        ).gerar(sistema, pedido, pdf_bytes=pdf, on_retryable_fallback=callback))
+
+    # Gemini esgotado (3 + 1) e OpenRouter chamado uma vez antes de propagar.
+    assert gravador == [503, 503, 503, 503]
+    assert len(or_chamadas) == 1
