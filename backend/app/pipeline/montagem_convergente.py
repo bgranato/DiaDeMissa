@@ -259,8 +259,7 @@ INSTR_MAPA = (
 def gerar_mapa(pdf_bytes: bytes) -> dict:
     """Passo 3 — obtém o contrato litúrgico do PDF; falha fecha o gate."""
     try:
-        bruto = _run_coro(_gerar("mapa", SYSTEM_MAPA, INSTR_MAPA, pdf_bytes))
-        mapa = _extrair_json(bruto)
+        mapa = _gerar_json_com_retry("mapa", SYSTEM_MAPA, INSTR_MAPA, pdf_bytes)
         logger.info("mapa: %d blocos, ev=%s, colchetes=%s, repeticoes=%d",
                     len(mapa.get("blocos") or []), mapa.get("formula_evangelho"),
                     (mapa.get("colchetes_forma_breve") or {}).get("presente"),
@@ -330,14 +329,10 @@ async def _montar_mm(pdf_bytes: bytes, texto_limpo: str, mapa: dict,
         + build_user_prompt_mm(texto_limpo, data_hint)
         + _mapa_para_contrato(mapa)
     )
-    bruto = _limpar_cercas(await _gerar("montagem", SYSTEM_PROMPT, user, pdf_bytes))
-    try:
-        return _montar_missa(json.loads(bruto))
-    except Exception as e:  # noqa: BLE001
-        from app.llm.prompts import build_correcao_prompt
-        correcao = build_correcao_prompt(bruto, str(e))
-        bruto2 = _limpar_cercas(await _gerar("montagem", SYSTEM_PROMPT, correcao, pdf_bytes))
-        return _montar_missa(json.loads(bruto2))  # se falhar de novo, propaga (sem texto)
+    # Montagem inicial com 3 tentativas de JSON válido (_gerar_json_com_retry).
+    # JSON inválido/truncado não mata a rodada na primeira etapa (A2 da TAREFA 31).
+    dados = _gerar_json_com_retry("montagem", SYSTEM_PROMPT, user, pdf_bytes)
+    return _montar_missa(dados)
 
 
 def montar_com_mapa(pdf_bytes: bytes, texto_limpo: str, mapa: dict,
@@ -609,9 +604,9 @@ def conferir_celebrante(pdf_bytes: bytes, missa: Missa) -> list[dict]:
     """Crítica secundária focada no que a versão Celebrante esclarece melhor."""
     try:
         user = INSTR_CONF_CELEBRANTE + "\n\n=== MONTAGEM (JSON) ===\n" + _montagem_json(missa)
-        data = _extrair_json(_run_coro(_gerar(
+        data = _gerar_json_com_retry(
             "conferente_celebrante", SYSTEM_CONF_CELEBRANTE, user, pdf_bytes
-        )))
+        )
         divergencias = data.get("divergencias")
         if not isinstance(divergencias, list):
             raise ValueError("resposta do conferente Celebrante sem lista de divergências")
