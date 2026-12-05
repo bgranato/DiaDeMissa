@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from pydantic import ValidationError
 from typing import Optional
 
 from app.schema.missa import Missa
@@ -622,22 +623,106 @@ def conferir_celebrante(pdf_bytes: bytes, missa: Missa) -> list[dict]:
 
 def _corrigir(pdf_bytes: bytes, texto_limpo: str, mapa: dict, missa: Missa,
               divergencias: list[dict], data_hint: Optional[str]) -> Missa:
+    """Corrige a missa conforme as divergências, com robustez contra saída mal formada.
+
+    2a: se a correção omitir campos de cabeçalho (data, ano_liturgico,
+        titulo_celebracao, categoria, descricao, observacoes, creditos_cantos,
+        palavra_do_dia), preenche com os valores da versão anterior antes de validar.
+    2b: se a validação ainda falhar, repete a correção (até 3 tentativas no total)
+        com prompt reforçado pedindo a missa COMPLETA no mesmo formato.
+    2c: se continuar inválida, mantém a última versão válida e NÃO quebra o laço
+        (retorna ``missa`` para o chamador seguir até MAX_ITER_CONFERENCIA).
+    2d: registra em uma linha qual caso ocorreu (a, b ou c).
+    """
     divs = json.dumps(divergencias, ensure_ascii=False)
-    user = (
+    base_user = (
         build_user_prompt_mm(texto_limpo, data_hint) + _mapa_para_contrato(mapa)
         + "\n=== MONTAGEM ATUAL (corrija EXATAMENTE as divergências abaixo, mantenha o resto) ===\n"
         + _montagem_json(missa)
         + "\n=== DIVERGÊNCIAS A CORRIGIR ===\n" + divs
-        + "\nDevolva o JSON COMPLETO da missa já corrigido. Só o JSON."
     )
-    dados = _gerar_json_com_retry("montagem", SYSTEM_PROMPT, user, pdf_bytes)
-    nova = _montar_missa(dados)
-    _corrigir_posicao_refrao(nova, texto_limpo)
-    _inserir_repeticoes_estrofes(nova, texto_limpo)
-    _limpar_numero_estrofe_orfao(nova)
-    _dedup_momento_silencio(nova)
-    _sincronizar_numero_folheto(nova, mapa)
-    return nova
+
+    def _prompt(extra: str = "") -> str:
+        fim = "Devolva o JSON COMPLETO da missa já corrigido. Só o JSON."
+        return base_user + ("\n" + extra if extra else "") + "\n" + fim
+
+    def _montar(dados: dict) -> Missa:
+        nova = _montar_missa(dados)
+        _corrigir_posicao_refrao(nova, texto_limpo)
+        _inserir_repeticoes_estrofes(nova, texto_limpo)
+        _limpar_numero_estrofe_orfao(nova)
+        _dedup_momento_silencio(nova)
+        _sincronizar_numero_folheto(nova, mapa)
+        return nova
+
+    # Cabeçalhos que a correção não deve apagar: se a saída omití-los, preenche
+    # com a versão anterior antes de validar (2a).
+    CAMPOS_CABECALHO = ("data", "ano_liturgico", "titulo_celebracao", "categoria",
+                        "descricao", "observacoes", "creditos_cantos", "palavra_do_dia")
+    MAX_TENTATIVAS = 3  # 1 tentativa original + até 2 repetições (2b)
+
+    ultima_valida = missa
+    cabecalho_preenchido = False
+    houve_falha = False
+
+    for tentativa in range(1, MAX_TENTATIVAS + 1):
+        if tentativa == 1:
+            user = _prompt()
+        else:
+            user = _prompt(
+                "ATENÇÃO: a tentativa anterior não devolveu uma missa válida completa. "
+                "Devolva a missa COMPLETA, incluindo todos os campos de cabeçalho "
+                "(data, ano_liturgico, titulo_celebracao, categoria, creditos_cantos) "
+                "e todos os blocos, no mesmo formato da montagem anterior."
+            )
+
+        try:
+            dados = _gerar_json_com_retry("montagem", SYSTEM_PROMPT, user, pdf_bytes)
+        except (json.JSONDecodeError, ValueError) as erro:
+            houve_falha = True
+            logger.warning(
+                "correção tentativa %d/%d: saída inválida (%s)",
+                tentativa, MAX_TENTATIVAS, str(erro)[:160])
+            if tentativa >= MAX_TENTATIVAS:
+                logger.warning("correção esgotou %d tentativas — mantém última versão válida, caso c",
+                               MAX_TENTATIVAS)
+                return ultima_valida
+            continue
+
+        # 2a: preenche cabeçalhos ausentes/nulos com a versão anterior ANTES de validar
+        preencheu = False
+        for campo in CAMPOS_CABECALHO:
+            if dados.get(campo) in (None, ""):
+                dados[campo] = getattr(missa, campo)
+                preencheu = True
+        if preencheu:
+            cabecalho_preenchido = True
+
+        try:
+            nova = _montar(dados)
+        except (ValidationError, ValueError) as erro:
+            houve_falha = True
+            logger.warning(
+                "correção tentativa %d/%d: validação falhou (%s)",
+                tentativa, MAX_TENTATIVAS, str(erro)[:160])
+            if tentativa >= MAX_TENTATIVAS:
+                logger.warning("correção esgotou %d tentativas — mantém última versão válida, caso c",
+                               MAX_TENTATIVAS)
+                return ultima_valida
+            continue
+
+        # Sucesso — classifica o caso para o log (2d)
+        if cabecalho_preenchido and not houve_falha:
+            logger.info("correção convergiu: cabecalho preenchido da versão anterior, caso a")
+        elif houve_falha:
+            logger.info("correção convergiu na tentativa %d após falha anterior, caso b",
+                        tentativa)
+        else:
+            logger.info("correção convergiu na tentativa %d", tentativa)
+        return nova
+
+    # Não é alcançável: toda tentativa retorna dentro do laço (sucesso ou caso c)
+    return ultima_valida
 
 
 def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
@@ -693,12 +778,16 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
         iteracoes += 1
         logger.info("iteração %d: %d divergência(s) litúrgica(s) — corrigindo",
                     iteracoes, len(divergencias))
+        # Corrige TODAS as divergências (críticas gatilham o laço; baixas pegam carona).
+        # _corrigir nunca levanta em produção (retorna a última versão válida, caso c),
+        # mas se lançar exceção inesperada, o laço não morre: registra e segue para a
+        # próxima iteração, até o limite normal de MAX_ITER_CONFERENCIA.
         try:
-            # corrige TODAS as divergências (críticas gatilham o laço; baixas pegam carona)
             missa = _corrigir(pdf_bytes, texto_limpo, mapa, missa, divergencias, data_hint)
-        except Exception:
-            logger.exception("correção da iteração %d falhou — encerra laço", iteracoes)
-            break
+        except Exception as e:  # noqa: BLE001
+            logger.exception(
+                "correção da iteração %d falhou — segue para a próxima iteração", iteracoes
+            )
     # Não convergiu — a montagem retida para revisão humana também sai com a
     # numeração fiel ao mapa (defesa em profundidade).
     _sincronizar_numero_folheto(missa, mapa)

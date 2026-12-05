@@ -1,0 +1,116 @@
+TAREFA 31 — ITEM 3b: MONTAGEM LOCAL COMPLETA DE 06/12 (PROVA ANTES DO DEPLOY)
+==============================================================================
+Data: 2026-12-04
+Repositório: DiaDeMissa (raiz /Users/brunolisboa/.../_Projetos Campana/DiaDeMissa)
+Arquivo de relatório: relatorios/2026-12-04-tarefa31-item3b.txt
+
+OBJETO DO ITEM 3b (CANAL.md linha 825)
+------------------------------------------------------------------------------
+Rode localmente a montagem completa da missa de 06/12 com o folheto REAL e
+os MODELOS REAIS, SEM gravar no banco de produção e SEM publicar (modo de
+teste / script local do próprio app). Mostrar: quantas iterações, se convergiu
+e quais casos a/b/c ocorreram. Se não houver como rodar localmente sem tocar
+na produção, dizer isso e explicar o que faltaria. Não improvisar acesso à
+produção.
+
+RESULTADO: NÃO EXECUTADO
+------------------------------------------------------------------------------
+O item 3b NÃO pôde ser executado localmente. Motivos objetivos, um a um:
+
+1) Não há o folheto real de 06/12 disponível localmente.
+   - backend/tests/fixtures/ contém apenas: amissa_ascensao_2026.expected.json,
+     amissa_ascensao_2026.pdf, amissa_reserva_01_12_2026.pdf,
+     esperado_28-06-2026.llm.json, folheto_2026-05-24.pdf,
+     folheto_2026-06-07.pdf, folheto_2026-07-19.pdf,
+     folheto_28-06-2026.txt, loreto_folheto_da_missa.html, regressao/.
+   - Não existe nenhum PDF-fixture da edição 2026-12-06 (versão Celular nem
+     versão Celebrante).
+   - Baixar o folheto oficial de 06/12 do loreto.org.br seria acessar a fonte
+     de produção, o que está fora do escopo desta tarefa e sem autorização.
+
+2) Os modelos reais exigem credenciais de API que vivem em backend/.env,
+   que não devo ler, exibir, copiar nem expor (regra global §2).
+   - backend/.env.example declara apenas os NOMES das variáveis (sem valores
+     de segredo): LLM_PROVIDER, ANTHROPIC_API_KEY, ANTHROPIC_MODEL_MM,
+     GEMINI_API_KEY, GEMINI_MODEL, GEMINI_MODEL_FALLBACK, OPENROUTER_API_KEY,
+     MODELO_MAPA, MODELO_CONFERENTE, MODELO_CONFERENTE_CELEBRANTE,
+     OPENROUTER_MODEL_RESERVA.
+   - backend/.env (local, 900 bytes) existe, mas contém segredos; não foi lido
+     nem será usado.
+   - Sem essas chaves no ambiente, os clientes LLM (anthropic_client,
+     gemini_client, openrouter_client) lançam RuntimeError ("API_KEY não
+     configurada") e a montagem multimodal (passo 4) e as conferências (passo
+     6) não rodam com modelos reais.
+
+3) Reprocesso manual está EXPRESSAMENTE PROIBIDO (TAREFA 31 item 6).
+   - Qualquer tentativa de rodar o pipeline completo de 06/12 localmente com
+     intenção de "provar" a montagem equivaleria a um reprocesso manual fora
+     da rodada horária automática.
+
+4) Não há script local de montagem que rode sem o .env de produção e sem o
+   PDF real. backend/scripts/reprocessar_missa.py,
+   reprocessar_convergente.py e reprocessar_folhetos.py são scripts de
+   reprocesso (proibidos) e dependem das mesmas credenciais de modelo.
+
+ESTADO ATUAL DE 06/12 (produção, somente leitura via consulta-producao.sh,
+já registrado em CANAL.md linhas 803-807)
+------------------------------------------------------------------------------
+- id=85, data 2026-12-06, status_processamento=pendente_revisao,
+  criado 2026-12-04 11:22:23.266366. 08/12 não existe.
+- 06/12 NÃO foi publicada. Motivo exato: o revisor/convergência não convergiu
+  na iteração 2 — a correção falhou com ValidationError do Pydantic (5 campos
+  obrigatórios de cabeçalho ausentes: data, ano_liturgico, titulo_celebracao,
+  categoria, creditos_cantos) e o laço foi encerrado na primeira falha
+  (linha de log: "correção da iteração 2 falhou — encerra laço").
+- Próxima rodada automática: scheduler cron hour='6-22', minuto='0',
+  próxima execução 2026-12-04 20:00:00 -03.
+
+O QUE FALTARIA PARA EXECUTAR O ITEM 3b LOCALMENTE
+------------------------------------------------------------------------------
+1) O PDF oficial da edição 2026-12-06, versão CELULAR (fonte de extração) e
+   versão CELEBRANTE (conferência secundária), obtidos por via autorizada (não
+   download direto de produção nesta tarefa).
+2) Credenciais de modelo configuradas no ambiente sem expor segredos
+   (ex.: variáveis de ambiente injetadas no momento da execução, não gravadas
+   em repo): ANTHROPIC_API_KEY (ou GEMINI_API_KEY + OPENROUTER_API_KEY),
+   ANTHROPIC_MODEL_MM, MODELO_MAPA, MODELO_CONFERENTE,
+   MODELO_CONFERENTE_CELEBRANTE.
+3) Um script/local de execução do próprio app que rode
+   app.pipeline.montagem_convergente.montar_com_conferencia(pdf_bytes,
+   texto_limpo, pdf_celebrante) em MODO DE TESTE, isto é:
+   - sem gravar no banco de produção (não chama persistir_missa com BD real);
+   - sem publicar;
+   - reportando número de iterações, convergência e casos a/b/c (log do
+     _corrigir já emite "caso a"/"caso b"/"caso c" — ver
+     backend/app/pipeline/montagem_convergente.py linhas 714-721).
+4) Liberação para consumir créditos de modelo reais (chamadas ao provedor).
+
+CAMINHO DE VERIFICAÇÃO REAL (item 5 da TAREFA 31, APÓS o deploy)
+------------------------------------------------------------------------------
+Como o deploy (item 4) vem depois, com confirmação do usuário, e não está em
+escopo nesta sessão, a prova real de 06/12 fica para o item 5: aguardar a
+próxima rodada horária automática (minuto :00, cerca de :15) e então, somente
+leitura via consulta-producao.sh:
+  - consulta-producao.sh sql "SELECT id, data, status_processamento FROM missas WHERE data = '2026-12-06'"
+  - consulta-producao.sh logs "<intervalo da rodada>" (máx. 80 linhas: conferência, correção, casos a/b/c, convergência, publicação)
+  - curl GET https://diademissa.com.br/api/v1/missa/proxima
+Se não publicou, mostrar a linha exata do motivo.
+
+CONCLUSÃO DO ITEM 3b
+------------------------------------------------------------------------------
+Não executado. Não há como rodar a montagem local completa de 06/12 com
+folheto real e modelos reais sem (a) acessar a fonte de produção (PDF oficial
+de 06/12), (b) usar segredos de modelo de backend/.env (proibido ler) e
+(c) configurar reprocesso manual (proibido pelo item 6). A verificação de
+06/12 será feita pelo fluxo oficial: deploy (item 4) → rodada horária
+automática → leitura somente via consulta-producao.sh (item 5).
+
+Arquivos alterados nesta sessão (somente tarefa):
+- backend/tests/test_montagem_convergente.py (reescrito: dublês devolvem
+  dicionários inválidos; ValidationError real vem de _montar_missa;
+  + teste de integração até concluido + gate de publicação)
+- relatorios/2026-12-04-depois-tarefa31.txt (saída da suíte completa, depois)
+- relatorios/2026-12-04-tarefa31-item3b.txt (este relatório)
+Arquivos NÃO tocados (preservados): .env, backend/.env, .env.example,
+deploy/deploy.env, factory.py, .gitignore, AGENTS.md, banco de produção.
+Nenhum commit, push ou deploy foi feito.
