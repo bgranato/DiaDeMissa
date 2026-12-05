@@ -245,14 +245,6 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
                             revisao_json={"conferencia": conf},
                             fonte_reserva=fonte_reserva,
                             usou_openrouter_fallback=usou_openrouter_fallback)
-        if fonte_reserva:
-            # Fonte reserva: mesmo aprovada na conferência, entra como
-            # pendente_revisao para revisão humana. O admin aprova via
-            # POST /admin/missas/{data}/aprovar quando não houver divergência crítica.
-            if m.status_processamento != "pendente_revisao":
-                raise RuntimeError("fonte reserva deveria ter ficado pendente_revisao")
-            logger.info("PENDENTE_REVISAO (fonte reserva) %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)
-            return {"data": data_iso, "resultado": "pendente_revisao", **conf}
         if m.status_processamento != "concluido":
             raise RuntimeError("conferência aprovada não satisfez o gate de persistência")
         logger.info("PUBLICADA %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)

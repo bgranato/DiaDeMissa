@@ -83,7 +83,7 @@ def persistir_missa(
         return existente
 
     aprovada = conferencia_publicavel(revisao_json)
-    status_processamento = "pendente_revisao" if fonte_reserva else ("concluido" if aprovada else "pendente_revisao")
+    status_processamento = "concluido" if aprovada else "pendente_revisao"
     # Item 3a: montagem aprovada na conferência (Gemini ou OpenRouter) publica
     # direto (concluido). A trava anterior forçava pendente_revisao quando
     # usou_openrouter_fallback; removida por decisão de produto (04/12) — o

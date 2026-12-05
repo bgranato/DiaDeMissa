@@ -346,28 +346,10 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
     if not forcar:
         existente = db.query(MissaModel).filter(MissaModel.pdf_hash == h).first()
         if existente:
-            # Fonte reserva usa um PDF fixo (mesmo hash toda execução). Se já existe
-            # uma montagem para esse hash — mesmo pendente_revisao aguardando
-            # aprovação humana — não remonta nem chama o LLM de novo: apenas ignora
-            # e deixa o admin aprovar (POST /admin/missas/{data}/aprovar).
-            if fonte_reserva:
-                logger.info(
-                    "PDF da reserva não alterado (hash %s). Missa id=%s já existe — ignorando "
-                    "(aguarda aprovação do admin), sem remontagem nem LLM.",
-                    h[:8], existente.id,
-                )
-                return {
-                    "status": "ignorado",
-                    "motivo": "hash inalterado (fonte reserva)",
-                    "data": iso,
-                    "missa_id": existente.id,
-                    "hash": h,
-                }
             # Só ignora se a missa já estiver publicada (concluido + Gauntlet completo).
-            # Se estiver pendente_revisao ou concluída sem prova completa, reprocessa
-            # para dar nova chance de convergência. Sem isso, uma edição que falhou
-            # na primeira montagem fica travada para sempre e o endpoint /missa/proxima
-            # acaba expondo uma data mais distante (ex.: domingo seguinte em vez do próximo).
+            # Se estiver pendente_revisao (incluindo a gravada pela regra antiga de
+            # fonte reserva) ou concluída sem prova completa, reprocessa para dar
+            # nova chance de convergência. Só missa concluido com o mesmo hash é ignorada.
             if (existente.status_processamento == "concluido"
                     and conferencia_publicavel(existente.revisao_json)):
                 logger.info("PDF não alterado (hash %s). Missa id=%s já publicada — pulando.", h[:8], existente.id)

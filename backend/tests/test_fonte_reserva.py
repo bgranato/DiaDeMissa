@@ -222,8 +222,14 @@ def _monta_schema():
     )
 
 
-def test_persistir_missa_fonte_reserva_sempre_pendente_revisao(db_session):
-    """fonte_reserva=True -> status_processamento='pendente_revisao' mesmo com conferencia aprovada."""
+def test_persistir_missa_fonte_reserva_conferida_vai_concluido(db_session):
+    """fonte_reserva=True com conferencia aprovada -> status_processamento='concluido'.
+
+    A trava antiga forçava pendente_revisao para fonte_reserva (TAREFA 8/9). A
+    regra de produto (04/12, TAREFA 32 item 1) a revogou: montagem aprovada na
+    conferência (Gemini ou OpenRouter) publica direto, venha da fonte principal
+    ou da fonte reserva (Loreto).
+    """
     revisao = {
         "conferencia": {
             "conferida": True,
@@ -247,8 +253,8 @@ def test_persistir_missa_fonte_reserva_sempre_pendente_revisao(db_session):
             revisao_json=revisao,
             fonte_reserva=True,
         )
-        assert m.status_processamento == "pendente_revisao", (
-            f"esperava pendente_revisao, veio {m.status_processamento}"
+        assert m.status_processamento == "concluido", (
+            f"esperava concluido, veio {m.status_processamento}"
         )
     finally:
         sess.close()
@@ -548,9 +554,14 @@ def test_alerta_email_informa_reserva_pendente_aguardando_aprovacao(monkeypatch,
 # Item 3 (TAREFA 9) — mesma missa da reserva + mesmo hash -> ignorado, sem LLM
 # =====================================================================
 
-def test_execucao_reserva_mesmo_hash_ignorado_sem_chamar_llm(monkeypatch, tmp_path):
-    """Com a missa da reserva ja salva e o mesmo PDF (mesmo hash), a proxima
-    execucao retorna 'ignorado' e NAO chama a montagem/LLM."""
+def test_execucao_reserva_mesmo_hash_remontada_nao_ignorada(monkeypatch, tmp_path):
+    """Missa ja gravada como pendente_revisao + mesmo hash do PDF -> remontada.
+
+    Regra antiga (TAREFA 9): mesmo hash da fonte reserva era ignorado para
+    deixar o admin aprovar. Regra nova (TAREFA 32 item 1): so missa
+    ``concluido`` com o mesmo hash e ignorada; uma ``pendente_revisao`` (incluindo
+    a gravada pela regra antiga) e reprocessada para nova chance de convergencia.
+    """
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
     Session = sessionmaker(bind=eng)
@@ -584,11 +595,25 @@ def test_execucao_reserva_mesmo_hash_ignorado_sem_chamar_llm(monkeypatch, tmp_pa
     montadas = []
 
     def _montar(db, data_iso, pdf_bytes, texto, **kwargs):
-        montadas.append(data_iso)
-        raise AssertionError("montar_e_publicar/LLM nao deveria ser chamada para mesmo hash da reserva")
+        montadas.append(date.fromisoformat(data_iso))
+        # Simula a publicacao real de montar_e_publicar: grava como concluido.
+        sess2 = Session()
+        try:
+            alvo = date.fromisoformat(data_iso)
+            m = (
+                sess2.query(MissaModel)
+                .filter(MissaModel.data == alvo)
+                .first()
+            )
+            if m is not None:
+                m.status_processamento = "concluido"
+                sess2.add(m)
+                sess2.commit()
+        finally:
+            sess2.close()
+        return {"resultado": "publicada", "data": data_iso, "conferida": True}
 
     chamadas = {"alerta": 0}
-
     def _alerta():
         chamadas["alerta"] += 1
         return {"status": "alertado", "domingo": D_FUTURA.isoformat()}
@@ -626,9 +651,8 @@ def test_execucao_reserva_mesmo_hash_ignorado_sem_chamar_llm(monkeypatch, tmp_pa
 
     ret = dp.executar_pipeline_diario()
 
-    assert ret["resultados"][0]["status"] == "ignorado", ret
-    assert ret["resultados"][0]["hash"] == h
-    assert montadas == [], f"montagem/LLM nao deveria ter sido chamada, foi: {montadas}"
+    assert ret["resultados"][0]["status"] != "ignorado", ret  # remontada, nunca ignorada
+    assert montadas == [D_FUTURA], montadas  # a montagem/LLM foi chamada (remontada)
 
 
 # =====================================================================
@@ -785,7 +809,13 @@ def test_datas_disponiveis_ou_reserva_loreto_falha_usa_pdf_fixo(monkeypatch):
 
 
 def test_pipeline_diario_limite_duas_datas_futuras(monkeypatch, tmp_path):
-    """No máximo as 2 próximas datas futuras são processadas, a mais próxima primeiro."""
+    """No maximo as 2 proximas datas futuras sao processadas, a mais proxima primeiro.
+
+    Todas as datas usam o MESMO PDF (mesmo hash): a primeira monta; a segunda,
+    com mesmo hash mas ainda nao ``concluido``, remonta (nova regra TAREFA 32
+    item 1: so ignora se ja estiver ``concluido``). Assim ambas sao processadas
+    dentro do limite de 2 datas.
+    """
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
     Session = sessionmaker(bind=eng)
@@ -796,7 +826,7 @@ def test_pipeline_diario_limite_duas_datas_futuras(monkeypatch, tmp_path):
     datas_futuras = [HOJE + timedelta(days=i) for i in (1, 2, 3, 4, 5)]
     montadas: list[date] = []
 
-    # PDF valido (o fitz abre o arquivo arquivado antes de chamar montar_e_publicar).
+    # Mesmo PDF (mesmo hash) para todas as datas -> exercita o salto por hash.
     _doc = fitz.open()
     _doc.new_page()
     conteudo_pdf = _doc.write()
@@ -811,8 +841,7 @@ def test_pipeline_diario_limite_duas_datas_futuras(monkeypatch, tmp_path):
     def _baixar_fontes(data_edicao, *, html=None):
         cel = SimpleNamespace(data=data_edicao, tipo="celular", url="https://x/c.pdf", titulo="Celular")
         cele = SimpleNamespace(data=data_edicao, tipo="celebrante", url="https://x/ce.pdf", titulo="Celebrante")
-        conteudo = f"%PDF-1.5 conteudo fake para {data_edicao.isoformat()}".encode()
-        return cel, conteudo, cele, conteudo
+        return cel, conteudo_pdf, cele, conteudo_pdf
 
     def _montar(db, data_iso, pdf_bytes, texto, **kwargs):
         montadas.append(date.fromisoformat(data_iso))
@@ -863,9 +892,9 @@ def test_pipeline_diario_limite_duas_datas_futuras(monkeypatch, tmp_path):
         datas_futuras[0].isoformat(),
         datas_futuras[1].isoformat(),
     ], ret
-    # Mesmo PDF fixo para todas as datas -> mesmo hash: somente a primeira
-    # efetivamente monta; a segunda e ignorada (regra existente: mesmo hash nao remonta).
-    assert montadas == [datas_futuras[0]], montadas
+    # Mesmo hash para as duas datas: a segunda nao e ignorada (nao e concluido),
+    # e remontada — exatamente 2 montadas.
+    assert montadas == [datas_futuras[0], datas_futuras[1]], montadas
 
 
 def test_datas_disponiveis_ou_reserva_carrega_url_celular_do_loreto(monkeypatch):
@@ -991,10 +1020,12 @@ def test_processar_edicao_reserva_baixa_pdf_do_loreto_celular(monkeypatch, tmp_p
 
 
 def test_montar_e_publicar_fonte_reserva_sem_celebrante(db_session, monkeypatch, tmp_path):
-    """Fonte reserva (só Celular do Loreto) monta e fica pendente_revisao.
+    """Fonte reserva (só Celular do Loreto) monta e fica concluido.
 
-    Garante que a ausência de PDF Celebrante (pdf_celebrante_bytes=None) não
-    quebra o fluxo de montagem e que a missa aguarda aprovação humana.
+    Regra antiga (TAREFA 8/9): fonte_reserva forçava pendente_revisao.
+    Regra nova (TAREFA 32 item 1): montagem aprovada na conferência publica
+    direto (concluido/publicada), venha da fonte principal ou da reserva. A
+    ausencia de PDF Celebrante (pdf_celebrante_bytes=None) nao quebra o fluxo.
     """
     import app.services.freios_gasto as freios_mod
 
@@ -1040,5 +1071,227 @@ def test_montar_e_publicar_fonte_reserva_sem_celebrante(db_session, monkeypatch,
     finally:
         sess.close()
 
-    assert ret["resultado"] == "pendente_revisao", ret
+    assert ret["resultado"] == "publicada", ret
     assert ret["fontes"]["secundaria"]["tipo"] == "ausente", ret
+
+
+# =====================================================================
+# TAREFA 32 item 2 — Testes novos do CAMINHO REAL de publicacao.
+#
+# Exercitam as funcoes de publicacao de verdade (persistir_missa e
+# _processar_edicao -> montar_e_publicar), nao so helpers isolados, conforme
+# a regra de produto (04/12): fonte_reserva nao e mais travada em
+# pendente_revisao; so missa ``concluido`` com mesmo hash e ignorada.
+# =====================================================================
+
+_REVISAO_APROVADA = {
+    "conferencia": {
+        "conferida": True,
+        "iteracoes": 0,
+        "divergencias_restantes": [],
+        "contrato": {
+            "referencia": "PDF oficial da mesma edição",
+            "metrica": "zero divergências litúrgicas pendentes",
+            "limite_iteracoes": 3,
+            "papeis": {"construtor": "m", "critico": "c", "referencia": "PDF"},
+            "fora_do_escopo": ["paginação"],
+        },
+    }
+}
+
+
+def _resp_pdf(conteudo: bytes):
+    class _Resp:
+        content = conteudo
+
+        def raise_for_status(self):
+            pass
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            return _Resp()
+
+    return _Client
+
+
+def test_caminho_real_fonte_reserva_conferida_concluido(db_session):
+    """(a) fonte_reserva=True, conferida=True -> status concluido.
+
+    Passa por persistir_missa (funcao de publicacao/persistencia de verdade),
+    nao por um helper isolado.
+    """
+    sess = db_session()
+    try:
+        m = persistir_missa(
+            sess, _monta_schema(),
+            pdf_hash="hash-reserva-a", fonte_url="https://x/celular.pdf",
+            revisao_json=_REVISAO_APROVADA,
+            fonte_reserva=True,
+        )
+        assert m.status_processamento == "concluido", (
+            f"esperava concluido, veio {m.status_processamento}"
+        )
+    finally:
+        sess.close()
+
+
+def test_caminho_real_pendente_revisao_mesmo_hash_remontado_concluido(
+    monkeypatch, tmp_path
+):
+    """(b) missa ja gravada como pendente_revisao + mesmo hash -> remontada -> concluido.
+
+    Passa por _processar_edicao (pipeline real) -> montar_e_publicar.
+    So missa concluido com mesmo hash e ignorada; pendente_revisao e
+    reprocessada (regra nova TAREFA 32 item 1).
+    """
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
+    Session = sessionmaker(bind=eng)
+    monkeypatch.setattr(dp, "SessionLocal", Session)
+    monkeypatch.setattr(dp, "CACHE_DIR", tmp_path)
+    monkeypatch.setenv("AUTO_ATUALIZAR_MISSAS", "0")
+
+    conteudo_pdf = PDF_RESERVA.read_bytes()
+    h = dp.hash_pdf(conteudo_pdf)
+    data_iso = D_FUTURA.isoformat()
+
+    # Seeda a missa da reserva ja existente (pendente_revisao) com o mesmo hash.
+    sess = Session()
+    try:
+        sess.add(
+            MissaModel(
+                data=D_FUTURA,
+                celebracao="Reserva",
+                fonte_pdf_url="https://www.arqrio.com.br/app/painel/amissa/amissa.pdf",
+                pdf_hash=h,
+                pipeline_version=pipeline_version(),
+                status_processamento="pendente_revisao",
+                revisao_json=_REVISAO_APROVADA,
+            )
+        )
+        sess.commit()
+    finally:
+        sess.close()
+
+    montadas = []
+
+    def _montar(db, data_iso, pdf_bytes, texto, **kwargs):
+        montadas.append(date.fromisoformat(data_iso))
+        # Publicacao real via montar_e_publicar (caminho de verdade): grava como concluido.
+        sess2 = Session()
+        try:
+            alvo = date.fromisoformat(data_iso)
+            m = sess2.query(MissaModel).filter(MissaModel.data == alvo).first()
+            if m is not None:
+                m.status_processamento = "concluido"
+                sess2.add(m)
+                sess2.commit()
+        finally:
+            sess2.close()
+        return {"resultado": "publicada", "data": data_iso, "conferida": True}
+
+    fonte = FonteFolheto(
+        data=D_FUTURA, tipo="celular",
+        url="https://www.arqrio.com.br/app/painel/amissa/amissa.pdf",
+        titulo="Celular",
+    )
+
+    monkeypatch.setattr(dp, "obter_pagina_folhetos", lambda: "<html></html>")
+    monkeypatch.setattr(dp, "alertar_folheto_faltando", lambda: {"status": "alertado"})
+    monkeypatch.setattr(pc, "montar_e_publicar", _montar)
+    monkeypatch.setattr(dp.httpx, "Client", _resp_pdf(conteudo_pdf))
+
+    ret = dp._processar_edicao(
+        Session(),
+        D_FUTURA,
+        "<html></html>",
+        forcar=False,
+        verificador=False,
+        fonte_reserva=True,
+        fonte_reserva_fonte=fonte,
+    )
+
+    assert ret["status"] != "ignorado", ret  # remontada, nao ignorada
+    assert montadas == [D_FUTURA], montadas  # a montagem foi chamada (remontada)
+    # A missa acabou publicada (concluido) pela remontagem.
+    sess = Session()
+    try:
+        m = sess.query(MissaModel).filter(MissaModel.data == D_FUTURA).first()
+        assert m is not None and m.status_processamento == "concluido", m
+    finally:
+        sess.close()
+
+
+def test_caminho_real_concluido_mesmo_hash_ignorada(monkeypatch, tmp_path):
+    """(c) missa concluido + mesmo hash -> ignorada (sem regressao).
+
+    Passa por _processar_edicao (pipeline real). Nao chama a montagem/LLM.
+    """
+    eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
+    Session = sessionmaker(bind=eng)
+    monkeypatch.setattr(dp, "SessionLocal", Session)
+    monkeypatch.setattr(dp, "CACHE_DIR", tmp_path)
+    monkeypatch.setenv("AUTO_ATUALIZAR_MISSAS", "0")
+
+    conteudo_pdf = PDF_RESERVA.read_bytes()
+    h = dp.hash_pdf(conteudo_pdf)
+    data_iso = D_FUTURA.isoformat()
+
+    # Seeda a missa ja publicada (concluido + Gauntlet completo) com o mesmo hash.
+    sess = Session()
+    try:
+        sess.add(
+            MissaModel(
+                data=D_FUTURA,
+                celebracao="Publicada",
+                fonte_pdf_url="https://www.arqrio.com.br/app/painel/amissa/amissa.pdf",
+                pdf_hash=h,
+                pipeline_version=pipeline_version(),
+                status_processamento="concluido",
+                revisao_json=_REVISAO_APROVADA,
+            )
+        )
+        sess.commit()
+    finally:
+        sess.close()
+
+    montadas = []
+
+    def _montar(db, data_iso, pdf_bytes, texto, **kwargs):
+        montadas.append(data_iso)
+        raise AssertionError("montagem/LLM nao deveria ser chamada para concluido + mesmo hash")
+
+    fonte = FonteFolheto(
+        data=D_FUTURA, tipo="celular",
+        url="https://www.arqrio.com.br/app/painel/amissa/amissa.pdf",
+        titulo="Celular",
+    )
+
+    monkeypatch.setattr(dp, "obter_pagina_folhetos", lambda: "<html></html>")
+    monkeypatch.setattr(dp, "alertar_folheto_faltando", lambda: {"status": "alertado"})
+    monkeypatch.setattr(pc, "montar_e_publicar", _montar)
+    monkeypatch.setattr(dp.httpx, "Client", _resp_pdf(conteudo_pdf))
+
+    ret = dp._processar_edicao(
+        Session(),
+        D_FUTURA,
+        "<html></html>",
+        forcar=False,
+        verificador=False,
+        fonte_reserva=True,
+        fonte_reserva_fonte=fonte,
+    )
+
+    assert ret["status"] == "ignorado", ret  # sem regressao: concluido + mesmo hash ignora
+    assert ret["hash"] == h
+    assert montadas == [], f"montagem/LLM nao deveria ter sido chamada, foi: {montadas}"
