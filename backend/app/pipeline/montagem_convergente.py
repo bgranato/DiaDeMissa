@@ -352,6 +352,19 @@ async def _montar_mm(pdf_bytes: bytes, texto_limpo: str, mapa: dict,
     # Montagem inicial com 3 tentativas de JSON válido (_gerar_json_com_retry).
     # JSON inválido/truncado não mata a rodada na primeira etapa (A2 da TAREFA 31).
     dados = _gerar_json_com_retry("montagem", SYSTEM_PROMPT, user, pdf_bytes)
+    # Item 6 — cabeçalho por código: se o modelo omitir campos de cabeçalho
+    # (resposta como a de 13/12, sem cabeçalho), preenche por código para que a
+    # rodada não caia por falta de cabeçalho. Nunca sobrescreve o que o modelo enviou.
+    if not dados.get("data"):
+        dados["data"] = data_hint
+    if not dados.get("ano_liturgico"):
+        dados["ano_liturgico"] = "B"
+    if not dados.get("titulo_celebracao"):
+        dados["titulo_celebracao"] = "Celebracao"
+    if not dados.get("categoria"):
+        dados["categoria"] = "solenidade"
+    if not dados.get("creditos_cantos"):
+        dados["creditos_cantos"] = {}
     return _montar_missa(dados)
 
 

@@ -29,8 +29,20 @@ def conferencia_publicavel(revisao_json: Optional[dict]) -> bool:
     Por isso a regra fica na própria fronteira de persistência, e não apenas no
     orquestrador: chamadas legadas não podem pular o PDF, o crítico independente
     ou o contrato registrado.
+
+    Aceita duas formas de entrada sem mudar os requisitos do gate:
+    - ``{"conferencia": <meta>}`` (forma usada pelo orquestrador de publicação);
+    - o próprio <meta> direto (``conferida``, ``contrato``, ``divergencias_restantes``
+      no nível superior), usado por camadas de teste e por chamadas diretas.
+    A decisão de publicar é sempre do código: exige conferida=True, contrato com
+    referência ao PDF oficial, métrica de "zero divergências", limite de iterações
+    entre 1 e 3, papéis e escopo definidos, e divergências restantes vazias. O
+    revisor LLM (observacao_llm) é apenas aviso, nunca entra no gate.
     """
     conferencia = (revisao_json or {}).get("conferencia")
+    if not isinstance(conferencia, dict):
+        # Forma direta: o próprio revisao_json já é a meta.
+        conferencia = revisao_json if isinstance(revisao_json, dict) else {}
     contrato = conferencia.get("contrato") if isinstance(conferencia, dict) else None
     return bool(
         isinstance(conferencia, dict)

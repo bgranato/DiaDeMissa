@@ -9,6 +9,12 @@ def limpar(texto: str) -> str:
     # Marcador de quebra de página (\f injetado por extract.extrair_texto_estruturado)
     # vira quebra de linha para não corromper o conteúdo contíguo entre páginas.
     texto = texto.replace("\f", "\n")
+    # Hífen suave (U+00AD, \xad): marca de quebra opcional que o extrator às vezes
+    # deixa colada ("Ras\xadtejarás") ou no fim de linha ("Ras\xad\ntejarás").
+    # Nunca é hífen de verdade (diferente de "pôs-se", "todo-poderoso",
+    # "Gn 3,9-15"), então remove sempre entre letras, juntando a palavra.
+    texto = re.sub(r"(\w)\xad\s*\n\s*(\w)", r"\1\2", texto)  # no fim de linha
+    texto = re.sub(r"(\w)\xad(\w)", r"\1\2", texto)          # dentro da linha
     # De-hifenização de quebra de linha ("necessá-\nrio" -> "necessário"), MAS só
     # quando o caractere antes do "-" é LETRA. Se for dígito, o "-" é hífen de
     # intervalo de citação bíblica ("Ct 3,1-\n4a") e NÃO pode ser removido —

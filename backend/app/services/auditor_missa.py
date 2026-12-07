@@ -314,6 +314,18 @@ _ANCORAS = [
     (r"proclama[çc][aã]o do evangelho", "Proclamação do Evangelho (preâmbulo)", SEV_ALTA),
 ]
 
+# Marcadores de repetição de refrão que aparecem no folheto (ex. "(bis)", "2x")
+# e NÃO são conteúdo litúrgico a ser comparado palavra a palavra. São removidos
+# antes de verificar se a linha do refrão consta do texto-fonte.
+_REFRAO_MARCADOR_RE = re.compile(r"\s*\(bis\)\s*|\b2x\b", re.IGNORECASE)
+
+
+def _normalizar_refrao(linha: str) -> str:
+    """Remove marcadores de repetição de uma linha de refrão antes de compará-la
+    com o texto-fonte, de modo que '(bis)' não gere divergência falsa."""
+    return _REFRAO_MARCADOR_RE.sub("", linha or "").strip()
+
+
 
 def _norm(s: str) -> str:
     s = re.sub(r"[^0-9a-zà-úãõâêôçáéíóú ]", " ", (s or "").lower())
@@ -796,7 +808,7 @@ def _checar_refrao_no_fonte(missa: Missa, src_norm: str, achados: list[Achado]) 
         if not ref:
             continue
         for i, linha in enumerate(ref):
-            tn = _norm(linha)
+            tn = _norm(_normalizar_refrao(linha))
             if not tn or len(tn) < 10:
                 continue
             if tn in src_norm:
