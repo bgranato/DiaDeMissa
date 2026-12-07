@@ -6,6 +6,9 @@ import unicodedata
 
 def limpar(texto: str) -> str:
     texto = unicodedata.normalize("NFC", texto)
+    # Marcador de quebra de página (\f injetado por extract.extrair_texto_estruturado)
+    # vira quebra de linha para não corromper o conteúdo contíguo entre páginas.
+    texto = texto.replace("\f", "\n")
     # De-hifenização de quebra de linha ("necessá-\nrio" -> "necessário"), MAS só
     # quando o caractere antes do "-" é LETRA. Se for dígito, o "-" é hífen de
     # intervalo de citação bíblica ("Ct 3,1-\n4a") e NÃO pode ser removido —

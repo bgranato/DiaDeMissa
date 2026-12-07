@@ -26,7 +26,8 @@ class AnthropicClient(LLMClient):
 
     async def gerar(self, system_prompt: str, user_prompt: str,
                     pdf_bytes: "bytes | None" = None, model: "str | None" = None,
-                    contexto: str = "montagem_folheto", referencia: "str | None" = None) -> str:
+                    contexto: str = "montagem_folheto", referencia: "str | None" = None,
+                    temperature: "float | None" = None) -> str:
         if not self.api_key:
             raise RuntimeError("ANTHROPIC_API_KEY não configurada")
         import httpx
@@ -66,8 +67,9 @@ class AnthropicClient(LLMClient):
         }
         # `temperature` é deprecado em alguns modelos novos (ex.: sonnet-5). Só
         # envia onde é aceito (ex.: haiku-4-5) para não tomar 400.
+        temp = 0.0 if temperature is None else temperature
         if not any(x in modelo for x in ("sonnet-5", "opus-4")):
-            payload["temperature"] = 0.0
+            payload["temperature"] = temp
         # A Messages API EXIGE streaming quando max_tokens é grande (senão 400
         # "Streaming is required…"). Acima de ~21k tokens, streamamos e acumulamos
         # os deltas — evita o 400 e permite montagens completas de missas longas.

@@ -27,6 +27,7 @@ from pathlib import Path
 
 from app.core.database import SessionLocal
 from app.models.missa import Missa, BlocoLiturgico
+from app.services.verificador_lexical import _IGNORAR_RODAPE
 
 logger = logging.getLogger(__name__)
 
@@ -559,23 +560,10 @@ _RODAPE_MARCADORES = (
 )
 
 # Palavras de masthead/rodapé de publicação + rótulos estruturais/rubricas que
-# legitimamente NÃO vão para a montagem. Evitam falso-positivo na cobertura.
-_NOISE_FONTE = {
-    # publicação / masthead / rodapé
-    "folheto", "oficial", "arquidiocese", "arquidiocesano", "arquidiocesana",
-    "sebastiao", "sebastião", "versao", "versão", "celular", "jubilar",
-    "comunicacao", "comunicação", "social", "arqrio", "www", "org", "http",
-    "https", "publicacao", "publicação", "comissao", "comissão", "eclesiastica",
-    "eclesiástica", "aprovacao", "aprovação", "editora", "portal", "livraria",
-    "nspaz", "ipanema", "angelica", "angélica", "benjamin", "constant",
-    "selecionados", "sacra", "producao", "produção", "senhora", "presidente",
-    # meses (data de publicação do folheto)
-    "janeiro", "fevereiro", "março", "marco", "abril", "junho", "julho",
-    "agosto", "setembro", "outubro", "novembro", "dezembro",
-    # rótulos estruturais / rubricas editoriais (não é texto rezado)
-    "refrao", "refrão", "estrofe", "antifona", "antífona", "rubrica",
-    "continua", "inclinam", "inclina", "sentados", "intenções", "intencoes",
-}
+# legitimamente NÃO vão para a montagem. Foram movidas para
+# verificador_lexical._IGNORAR_RODAPE (não entram no vocabulário nem geram
+# suspeita); aqui só é usado o conjunto dobrado para comparação ascii-fold.
+_IGNORAR_RODAPE_FOLD = {_ascii_fold(w) for w in _IGNORAR_RODAPE}
 
 
 def _texto_fonte_liturgico(src_norm: str) -> str:
@@ -592,19 +580,19 @@ def _texto_fonte_liturgico(src_norm: str) -> str:
     return src_norm[:corte]
 
 
-_NOISE_FONTE_FOLD = {_ascii_fold(w) for w in _NOISE_FONTE}
+_IGNORAR_RODAPE_FOLD = {_ascii_fold(w) for w in _IGNORAR_RODAPE}
 
 
 def _tokens_liturgicos(txt: str) -> set[str]:
     """Palavras distintivas (>=5 letras), SEM acento e sem ruído.
 
     Descola o número do versículo ("10Depois" -> "depois"), dobra sem acento
-    (coração -> coracao) e descarta masthead/rodapé/rótulo (_NOISE_FONTE).
+    (coração -> coracao) e descarta masthead/rodapé/rótulo (_IGNORAR_RODAPE).
     """
     out: set[str] = set()
     for w in txt.split():
         w = _ascii_fold(w.lstrip("0123456789"))  # nº colado + sem acento
-        if len(w) >= 5 and w not in _NOISE_FONTE_FOLD:
+        if len(w) >= 5 and w not in _IGNORAR_RODAPE_FOLD:
             out.add(w)
     return out
 

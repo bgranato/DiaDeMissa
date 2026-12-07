@@ -64,7 +64,8 @@ class GeminiClient(LLMClient):
     async def gerar(self, system_prompt: str, user_prompt: str,
                     pdf_bytes: "bytes | None" = None, model: "str | None" = None,
                     contexto: str = "montagem_folheto", referencia: "str | None" = None,
-                    on_retryable_fallback: "Optional[Callable[[], Awaitable[str]]]" = None) -> str:
+                    on_retryable_fallback: "Optional[Callable[[], Awaitable[str]]]" = None,
+                    temperature: "float | None" = None) -> str:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY não configurada (https://aistudio.google.com/app/apikey)")
         import httpx
@@ -92,7 +93,7 @@ class GeminiClient(LLMClient):
                 "contents": [{"role": "user", "parts": _partes()}],
                 "generationConfig": {
                     "maxOutputTokens": int(os.getenv("GEMINI_MAX_TOKENS", "65536")),
-                    "temperature": 0.0,
+                    "temperature": 0.0 if temperature is None else temperature,
                 },
             }
 

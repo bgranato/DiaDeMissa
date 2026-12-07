@@ -327,7 +327,9 @@ def build_user_prompt_mm(texto_ocr: str, data_hint: str | None = None,
         base
         + "O TEXTO abaixo é apenas um AUXÍLIO de extração automática e PODE CONTER "
         "ERROS (hífens perdidos, acentos trocados, palavras coladas). Quando o texto "
-        "divergir do PDF, CONFIE NO PDF.\nRetorne só o JSON.\n\n"
+        "divergir do PDF, CONFIE NO PDF.\n"
+        "Use temperatura 0. Não seja criativo: extraia e corrija fielmente.\n"
+        "Retorne só o JSON.\n\n"
         "=== TEXTO (auxílio, pode conter erros) ===\n"
         f"{texto_ocr}\n"
         "=== FIM ==="

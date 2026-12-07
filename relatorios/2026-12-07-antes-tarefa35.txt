@@ -1,0 +1,87 @@
+=================================== FAILURES ===================================
+_________________ test_data_da_reserva_pdf_extrai_data_da_capa _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1178eb9e0>
+
+    def test_data_da_reserva_pdf_extrai_data_da_capa(monkeypatch):
+        """Extrai a data da capa do PDF fixo via regex '(\\d{1,2}) de (...) de (\\d{4})'."""
+        conteudo = PDF_RESERVA.read_bytes()
+    
+        def _baixar(*args, **kwargs):
+            class _Resp:
+                content = conteudo
+    
+                def raise_for_status(self):
+                    pass
+    
+            class _Client:
+                def __enter__(self):
+                    return self
+    
+                def __exit__(self, *args):
+                    return False
+    
+                def get(self, url):
+                    return _Resp()
+    
+            return _Client()
+    
+        monkeypatch.setattr(download_mod.httpx, "Client", _baixar)
+        data = _data_da_reserva_pdf()
+>       assert data == date(2026, 12, 1), f"esperava 2026-12-01, veio {data}"
+E       AssertionError: esperava 2026-12-01, veio None
+E       assert None == datetime.date(2026, 12, 1)
+E        +  where datetime.date(2026, 12, 1) = date(2026, 12, 1)
+
+backend/tests/test_fonte_reserva.py:89: AssertionError
+___________ test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf ___________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x120b4bbc0>
+
+    def test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf(monkeypatch):
+        """HTML vazio -> datas_disponiveis vazio -> fonte reserva do PDF fixo."""
+        conteudo = PDF_RESERVA.read_bytes()
+    
+        def _baixar(*args, **kwargs):
+            class _Resp:
+                content = conteudo
+    
+                def raise_for_status(self):
+                    pass
+    
+            class _Client:
+                def __enter__(self):
+                    return self
+    
+                def __exit__(self, *args):
+                    return False
+    
+                def get(self, url):
+                    return _Resp()
+    
+            return _Client()
+    
+        monkeypatch.setattr(download_mod.httpx, "HttpX", _baixar)
+    
+        # HTML sem nenhum link de folheto
+        html = "<html><body>sem folheto aqui</body></html>"
+        datas = datas_disponiveis_ou_reserva(html)
+>       assert datas == [date(2026, 12, 1)], f"esperava [2026-12-01], veio {datas}"
+E       AssertionError: esperava [2026-12-01], veio []
+E       assert [] == [datetime.date(2026, 12, 1)]
+E         
+E         Right contains one more item: datetime.date(2026, 12, 1)
+E        Use -v to get more diff
+
+backend/tests/test_fonte_reserva.py:149: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  app.pipeline.download:download.py:198 Fonte reserva (Loreto Celular) indisponível (https://www.loreto.org.br/folheto-da-missa/): '_Resp' object has no attribute 'text'
+
+=========================== short test summary info ============================
+FAILED backend/tests/test_fonte_reserva.py::test_data_da_reserva_pdf_extrai_data_da_capa
+FAILED backend/tests/test_fonte_reserva.py::test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf
+============ 2 failed, 362 passed, 6 skipped, 12 warnings in 8.14s =============
+
+LINHA DE BASE (ANTES TAREFA 35 ITEM 3):
+- 2 falhas pré-existentes (test_fonte_reserva.py: rede/fixture) — EXPECTADAS.
+- 362 passed, 6 skipped.

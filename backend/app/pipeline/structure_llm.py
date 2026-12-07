@@ -290,7 +290,7 @@ def _montar_missa(dados: dict) -> Missa:
 
 async def _chamar_llm(client: LLMClient, texto_limpo: str, data_hint: Optional[str]) -> Missa:
     user = build_user_prompt(texto_limpo, data_hint)
-    bruto = _limpar_cercas(await client.gerar(SYSTEM_PROMPT, user))
+    bruto = _limpar_cercas(await client.gerar(SYSTEM_PROMPT, user, temperature=0))
 
     # Tentativa 1
     try:
@@ -301,21 +301,21 @@ async def _chamar_llm(client: LLMClient, texto_limpo: str, data_hint: Optional[s
 
     # Tentativa 2: devolve o erro pro modelo corrigir (etapa 5 da arquitetura)
     correcao = build_correcao_prompt(bruto, erro_msg)
-    bruto2 = _limpar_cercas(await client.gerar(SYSTEM_PROMPT, correcao))
+    bruto2 = _limpar_cercas(await client.gerar(SYSTEM_PROMPT, correcao, temperature=0))
     return _montar_missa(json.loads(bruto2))
 
 
 async def _chamar_llm_mm(client: LLMClient, pdf_bytes: bytes, texto_limpo: str, data_hint: Optional[str]) -> Missa:
     """Igual a _chamar_llm, mas envia o PDF (fonte da verdade) junto com o texto."""
     user = build_user_prompt_mm(texto_limpo, data_hint)
-    bruto = _limpar_cercas(await client.gerar(SYSTEM_PROMPT, user, pdf_bytes=pdf_bytes))
+    bruto = _limpar_cercas(await client.gerar(SYSTEM_PROMPT, user, pdf_bytes=pdf_bytes, temperature=0))
     try:
         return _montar_missa(json.loads(bruto))
     except (json.JSONDecodeError, ValidationError, ValueError) as e:
         erro_msg = str(e)
         logger.warning("LLM-MM: 1ª validação falhou (%s). Reprocessando...", erro_msg[:200])
     correcao = build_correcao_prompt(bruto, erro_msg)
-    bruto2 = _limpar_cercas(await client.gerar(SYSTEM_PROMPT, correcao, pdf_bytes=pdf_bytes))
+    bruto2 = _limpar_cercas(await client.gerar(SYSTEM_PROMPT, correcao, pdf_bytes=pdf_bytes, temperature=0))
     return _montar_missa(json.loads(bruto2))
 
 

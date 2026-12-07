@@ -23,7 +23,8 @@ class OpenRouterClient(LLMClient):
 
     async def gerar(self, system_prompt: str, user_prompt: str,
                     pdf_bytes: "bytes | None" = None, model: "str | None" = None,
-                    contexto: str = "montagem_folheto", referencia: "str | None" = None) -> str:
+                    contexto: str = "montagem_folheto", referencia: "str | None" = None,
+                    temperature: "float | None" = None) -> str:
         if not self.api_key:
             raise RuntimeError("OPENROUTER_API_KEY não configurada")
         import httpx
@@ -50,6 +51,8 @@ class OpenRouterClient(LLMClient):
             # seguem o fluxo normal em caso de erro.
             "response_format": {"type": "json_object"},
         }
+        if temperature is not None:
+            payload["temperature"] = temperature
         headers = {"Authorization": f"Bearer {self.api_key}", "content-type": "application/json"}
         _timeout = float(os.getenv("OPENROUTER_HTTP_TIMEOUT", "900"))
         async with httpx.AsyncClient(timeout=_timeout) as client:

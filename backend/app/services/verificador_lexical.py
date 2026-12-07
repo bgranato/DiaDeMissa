@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import unicodedata
+from collections import Counter
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,38 @@ _CAMPOS_TEXTO = ("introducao", "texto", "conteudo", "descricao", "conclusao", "r
 
 # Não são typos: comuns fora do corpo do folheto ou artefatos estruturais.
 _IGNORAR = {"amém", "aleluia", "hosana", "glória"}
+
+# Marcadores onde começa o RODAPÉ de publicação (não é conteúdo litúrgico).
+# Tudo a partir daqui é cortado antes da checagem palavra-a-palavra.
+_RODAPE_MARCADORES = (
+    "editora nossa senhora",
+    "portal da arquidiocese",
+    "com aprovacao eclesiastica",
+    "publicacao da comissao",
+)
+
+# Palavras de masthead/rodapé de publicação + rótulos estruturais/rubricas que
+# legitimamente NÃO vão para a montagem. Evitam falso-positivo na cobertura.
+# São explicitamente ignoradas (não entram no vocabulário nem geram suspeita).
+_IGNORAR_RODAPE = {
+    # publicação / masthead / rodapé
+    "folheto", "oficial", "arquidiocese", "arquidiocesano", "arquidiocesana",
+    "sebastiao", "sebastião", "versao", "versão", "celular", "jubilar",
+    "comunicacao", "comunicação", "social", "arqrio", "www", "org", "http",
+    "https", "publicacao", "publicação", "comissao", "comissão", "eclesiastica",
+    "eclesiástica", "aprovacao", "aprovação", "editora", "portal", "livraria",
+    "nspaz", "ipanema", "angelica", "angélica", "benjamin", "constant",
+    "selecionados", "sacra", "producao", "produção", "senhora", "presidente",
+    # palavras de rodapé/crédito que não são conteúdo litúrgico
+    # (falso-positivo do revisor: episcopal, musica, pastoral, vicariato)
+    "episcopal", "musica", "pastoral", "vicariato",
+    # meses (data de publicação do folheto)
+    "janeiro", "fevereiro", "março", "marco", "abril", "junho", "julho",
+    "agosto", "setembro", "outubro", "novembro", "dezembro",
+    # rótulos estruturais / rubricas editoriais (não é texto rezado)
+    "refrao", "refrão", "estrofe", "antifona", "antífona", "rubrica",
+    "continua", "inclinam", "inclina", "sentados", "intenções", "intencoes",
+}
 
 
 def _key(w: str) -> str:
@@ -52,11 +85,58 @@ def _palavras(texto: str):
     return _WORD_RE.findall(texto)
 
 
+def _texto_fonte_liturgico(texto_limpo: str) -> str:
+    """Remove o rodapé de publicação do texto-fonte.
+
+    Detecta rodapé por repetição entre páginas (linhas idênticas que aparecem
+    em duas ou mais páginas, separadas pelo marcador ``\\f`` injetado pelo
+    extrator) e corta também pelos marcadores conhecidos
+    (_RODAPE_MARCADORES). Tudo a partir do primeiro marcador de rodapé
+    é descartado, de modo que palavras como "episcopal", "musica",
+    "pastoral", "vicariato" não entrem no vocabulário.
+    """
+    paginas = texto_limpo.split("\f")
+
+    # Linhas que aparecem em >= 2 páginas são candidato a rodapé/cabeçalho.
+    linha_contagem: Counter[str] = Counter()
+    for pagina in paginas:
+        linhas_pagina = {linha.strip() for linha in pagina.split("\n") if linha.strip()}
+        for linha in linhas_pagina:
+            linha_contagem[linha] += 1
+    linhas_rodape = {
+        linha for linha, contagem in linha_contagem.items()
+        if contagem >= 2 and len(linha) > 3
+    }
+
+    paginas_limpas: list[str] = []
+    for pagina in paginas:
+        linhas_limpas = [
+            linha for linha in pagina.split("\n")
+            if linha.strip() and linha.strip() not in linhas_rodape
+        ]
+        paginas_limpas.append("\n".join(linhas_limpas))
+
+    texto_sem_rodape = "\f".join(paginas_limpas)
+
+    # Marcadores conhecidos: corta a partir da última ocorrência (rodapé, não masthead).
+    corte = len(texto_sem_rodape)
+    for marca in _RODAPE_MARCADORES:
+        i = texto_sem_rodape.rfind(marca)
+        if i > 300:  # só corta se já passou o corpo litúrgico
+            corte = min(corte, i)
+
+    return texto_sem_rodape[:corte]
+
+
 def vocabulario_fonte(texto_limpo: str) -> set[str]:
     """Conjunto de chaves das palavras do texto-fonte (inclui a forma juntada e as
-    partes de palavras hifenizadas, para casar as duas grafias)."""
+    partes de palavras hifenizadas, para casar as duas grafias).
+
+    Usa _texto_fonte_liturgico() para cortar rodapé antes de construir o
+    vocabulário, evitando falso-positivo com palavras de créditos/publicação.
+    """
     vocab: set[str] = set()
-    for w in _palavras(texto_limpo):
+    for w in _palavras(_texto_fonte_liturgico(texto_limpo)):
         k = _key(w)
         if k:
             vocab.add(k)
@@ -156,7 +236,7 @@ def verificar_lexico(texto_limpo: str, blocos: list[dict], descricao: str | None
                 k = _key(w)
                 if len(k) < 3:            # ignora siglas P/T/L e monossílabos
                     continue
-                if k in _IGNORAR or _conhecida(k, vocab):
+                if k in _IGNORAR or k in _IGNORAR_RODAPE or _conhecida(k, vocab):
                     continue
                 if k in vistos:
                     continue
