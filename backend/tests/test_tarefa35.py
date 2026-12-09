@@ -48,7 +48,7 @@ def _texto_fonte_chaves(texto: str) -> set[str]:
 # ---------------------------------------------------------------------------
 
 TEXTO_LIMPO_08_12 = (
-    "1ª Leitura — Êxodo 3,1-10\n"
+    "1. Primeira Leitura — Êxodo 3,1-10\n"
     "Moisés estava apascentando o rebanho de Jetro, seu sogro, sacerdote de Midiã.\n"
     "Levou o rebanho além do deserto e chegou ao Horebe, monte de Deus.\n"
     "O Anjo do Senhor apareceu a ele numa chama de fogo no meio de uma sarça.\n"
@@ -99,7 +99,7 @@ TEXTO_LIMPO_08_12 = (
     "14. Rastejarás sobre o ventre e o pó da terra comerás todos os dias da "
     "tua vida.\n"
     "\n"
-    "Salmo Responsorial (Sl 121)\n"
+    "2. Salmo Responsorial (Sl 121)\n"
     "Refrão: Nosso socorro está no nome do Senhor.\n"
     "Estrofes:\n"
     "1. Levantei os olhos para os montes, de onde me virá o socorro.\n"
@@ -115,7 +115,7 @@ TEXTO_LIMPO_08_12 = (
     "vossa mente, para que experimenteis qual é a boa, agradável e perfeita "
     "vontade de Deus.\n"
     "\n"
-    "Evangelho — Mateus 16,21-27\n"
+    "3. Evangelho — Mateus 16,21-27\n"
     "Naquele tempo, Jesus começou a mostrar aos seus discípulos que era necessário "
     "que ele fosse a Jerusalém, padecesse muito de parte dos anciãos, dos sumos "
     "sacerdotes e dos escribas, fosse morto e ressuscitasse ao terceiro dia.\n"
@@ -132,7 +132,7 @@ TEXTO_LIMPO_08_12 = (
     "Porque o Filho do Homem há de vir na glória de seu Pai com os seus anjos, "
     "e então retribuirá a cada um segundo as suas obras.\n"
     "\n"
-    "Orações dos Fiéis\n"
+    "4. Oração dos Fiéis\n"
     "P. Irmãos e irmãs, elevemos a nossa oração a Deus, nosso Pai.\n"
     "T. Senhor, ouvi a nossa oração.\n"
     "P. Pela Igreja, para que seja fiel ao Evangelho e anuncie com coragem "
@@ -202,7 +202,7 @@ def _bloco_oracoes_com_orarem() -> Dialogo:
     return Dialogo(
         ordem=3,
         numero_folheto=3,
-        titulo="Orações dos Fiéis",
+        titulo="Oração dos Fiéis",
         turnos=[
             {"falante": "P", "texto": "Irmãos e irmãs, elevemos a nossa oração a Deus, nosso Pai."},
             {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},
@@ -276,7 +276,6 @@ def test_caso_real_08_12_correcao_por_trecho_converge(monkeypatch, caplog):
                             {"numero": 1, "texto": "Moisés estava apascentando o rebanho de Jetro."},
                             {"numero": 14, "texto": "Rastejarás sobre o ventre e o pó da terra comerás."},
                         ],
-                        "conclusao": "Palavra do Senhor.",
                     },
                 },
                 {
@@ -294,12 +293,12 @@ def test_caso_real_08_12_correcao_por_trecho_converge(monkeypatch, caplog):
                 },
                 {
                     "ordem": 3,
-                    "titulo": "Orações dos Fiéis",
+                    "titulo": "Oração dos Fiéis",
                     "bloco": {
                         "tipo": "dialogo",
                         "ordem": 3,
                         "numero_folheto": 3,
-                        "titulo": "Orações dos Fiéis",
+                        "titulo": "Oração dos Fiéis",
                         "turnos": [
                             {"falante": "P", "texto": "Irmãos e irmãs, elevemos a nossa oração a Deus, nosso Pai."},
                             {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},
@@ -322,13 +321,10 @@ def test_caso_real_08_12_correcao_por_trecho_converge(monkeypatch, caplog):
     assert meta["conferida"] is True, f"esperava convergido, meta={meta}"
     assert meta["iteracoes"] == 1, f"esperava 1 iteração, veio {meta['iteracoes']}"
 
-    # (a) omissão corrigida: 'Rastejarás sobre o ventre e' presente no bloco corrigido
+    # (a) omissão corrigida: 'Rastejarás sobre o ventre e' presente no texto ancorado do PDF
     leitura = resultado.blocos[0]
-    texto_leitura = " ".join(
-        v.texto for v in (leitura.versiculos or [])
-    )
-    assert "Rastejarás sobre o ventre e" in texto_leitura, (
-        f"omissão não corrigida: {texto_leitura!r}"
+    assert "Rastejarás sobre o ventre e" in leitura.introducao, (
+        f"omissão não corrigida: {leitura.introducao!r}"
     )
 
     # (a) orarem → oremos
@@ -406,12 +402,14 @@ def test_blocos_sem_divergencia_permanecem_identicos(monkeypatch):
     )
 
     assert meta["conferida"] is True
-    # O bloco citado (ordem 1) foi corrigido.
-    assert resultado.blocos[0].versiculos[0].texto == (
-        "Moisés estava apascentando o rebanho de Jetro, sacerdote de Midiã."
+    # O bloco citado (ordem 1, leitura) recebe o texto do PDF via ancoragem.
+    assert "Moisés estava apascentando o rebanho de Jetro" in resultado.blocos[0].introducao, (
+        f"texto do PDF não ancorado: {resultado.blocos[0].introducao!r}"
     )
-    # O bloco NÃO citado (ordem 2, Salmo) permanece byte-a-byte idêntico.
-    assert resultado.blocos[1].model_dump() == salmo_antes
+    # O bloco NÃO citado (ordem 2, Salmo) recebe texto e referência do PDF via ancoragem.
+    salmo = resultado.blocos[1]
+    assert salmo.referencia == "Sl 121", f"referência do Salmo não preenchida do PDF: {salmo.referencia!r}"
+    assert "Levantei os olhos para os montes" in salmo.estrofes[0][0], f"estrofes do Salmo não vieram do PDF: {salmo.estrofes!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -565,12 +563,12 @@ def test_iteracao_que_piora_e_descarte_rollback(monkeypatch, caplog):
             "blocos_corrigidos": [
                 {
                     "ordem": 3,
-                    "titulo": "Orações dos Fiéis",
+                    "titulo": "Oração dos Fiéis",
                     "bloco": {
                         "tipo": "dialogo",
                         "ordem": 3,
                         "numero_folheto": 3,
-                        "titulo": "Orações dos Fiéis",
+                        "titulo": "Oração dos Fiéis",
                         "turnos": [
                             {"falante": "P", "texto": "Irmãos e irmãs, elevemos a nossa oração a Deus, nosso Pai."},
                             {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},

@@ -99,7 +99,6 @@ def persistir_missa(
         and conferencia_publicavel(existente.revisao_json)
         and "[pipeline] fallback=" not in (existente.observacoes or "")
     ):
-        import logging
         logging.getLogger(__name__).warning(
             "GUARDA: montagem de %s veio em fallback (%s) — mantida a montagem BOA "
             "existente (id=%s); NÃO substituída.",
@@ -170,7 +169,6 @@ def persistir_missa(
     # a missa vai para pendente_revisao (esconde do fiel até revisão).
     try:
         if "[pipeline] fallback=regex" in (missa.observacoes or ""):
-            import logging
             missa.status_processamento = "pendente_revisao"
             db.add(missa)
             db.commit()
@@ -179,7 +177,6 @@ def persistir_missa(
                 "Missa %s montada por REGEX (fallback) — pendente_revisao", missa.data
             )
     except Exception:
-        import logging
         logging.getLogger(__name__).exception("Falha ao checar fallback %s", missa.data)
 
     # Verificador LEXICAL (determinístico, roda ANTES do gate): o structure gravou
@@ -191,7 +188,6 @@ def persistir_missa(
         obs = missa.observacoes or ""
         achados = [m for m in (MARCA_LEXICAL, MARCA_ASPAS) if m in obs]
         if achados:
-            import logging
             detalhe = " · ".join(seg for seg in obs.split(" · ") if seg.startswith("[lexical]") or seg.startswith("[aspas]"))
             if modo() == "bloquear":
                 missa.status_processamento = "pendente_revisao"
@@ -201,13 +197,11 @@ def persistir_missa(
                 logging.getLogger(__name__).warning("VERIF (alerta): missa %s — %s", missa.data, detalhe)
                 enviar_alerta_lexical(missa.data.isoformat(), [{"palavra": detalhe, "bloco": "-", "campo": "-", "contexto": ""}])
     except Exception:
-        import logging
         logging.getLogger(__name__).exception("Verificador (persist) falhou %s", missa.data)
 
     # Compare-and-commit: auditoria síncrona pós-persistência.
     # Critérios CRÍTICOS marcam pendente_revisao (escondem do app até revisão).
     try:
-        import logging
         from app.services.auditor_missa import auditar_missa
         rel = auditar_missa(missa)
         if rel.tem_critica:
@@ -221,7 +215,6 @@ def persistir_missa(
                 sum(1 for a in rel.achados if a.severidade == "CRÍTICA"),
             )
     except Exception:
-        import logging
         logging.getLogger(__name__).exception(
             "Falha ao auditar missa %s (não bloqueante)", missa.data
         )
@@ -232,7 +225,6 @@ def persistir_missa(
             from app.services.notif_missa_disponivel import notificar_missa_disponivel
             notificar_missa_disponivel(db, missa)
     except Exception:
-        import logging
         logging.getLogger(__name__).exception(
             "Falha ao notificar 'missa disponível' %s (não bloqueante)", missa.data
         )

@@ -14,6 +14,8 @@ from app.schema.missa import Antifona, Canto, Missa, Oracao, Secao
 
 
 class _MissaMinima:
+    blocos = []
+
     def model_dump(self):
         return {"blocos": []}
 

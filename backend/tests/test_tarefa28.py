@@ -28,6 +28,8 @@ from app.schema.missa import Missa as MissaSchema, Creditos
 
 
 class _MissaMinima:
+    blocos = []
+
     def model_dump(self):
         return {"blocos": []}
 

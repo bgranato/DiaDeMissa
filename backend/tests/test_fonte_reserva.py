@@ -166,6 +166,8 @@ def test_datas_disponiveis_ou_reserva_html_com_datas_nao_usa_reserva():
 # =====================================================================
 
 class _MissaMinima:
+    blocos = []
+
     def model_dump(self):
         return {"blocos": []}
 
