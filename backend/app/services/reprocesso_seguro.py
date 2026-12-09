@@ -99,6 +99,9 @@ def reprocessar_com_seguranca(
     tmp.write(pdf_bytes)
     tmp.close()
     try:
+        from app.pipeline.extract import extrair_texto_estruturado
+        from app.pipeline.clean import limpar
+        texto_limpo = limpar(extrair_texto_estruturado(pdf_bytes))
         missa_pyd = processar_pdf(tmp.name)
         nova = persistir_missa(
             db,
@@ -106,6 +109,7 @@ def reprocessar_com_seguranca(
             pdf_hash=pdf_hash or hash_pdf(pdf_bytes),
             fonte_url=settings.PDF_URL,
             pdf_bytes=pdf_bytes,
+            texto_limpo=texto_limpo,
         )
         # Só substitui com montagem MULTIMODAL LIMPA: concluido E sem marcador de
         # fallback. Um reprocesso que caiu para "[pipeline] fallback=texto/regex"

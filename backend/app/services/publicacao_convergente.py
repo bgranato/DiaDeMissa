@@ -244,7 +244,8 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
                             fonte_url=fonte_celular_url, pdf_bytes=None,
                             revisao_json={"conferencia": conf},
                             fonte_reserva=fonte_reserva,
-                            usou_openrouter_fallback=usou_openrouter_fallback)
+                            usou_openrouter_fallback=usou_openrouter_fallback,
+                            texto_limpo=texto_limpo)
         if m.status_processamento != "concluido":
             raise RuntimeError("conferência aprovada não satisfez o gate de persistência")
         logger.info("PUBLICADA %s (conferida, %d iter, US$ %.4f)", data_iso, meta["iteracoes"], custo)
@@ -263,7 +264,8 @@ def montar_e_publicar(db: Session, data_iso: str, pdf_bytes: bytes,
                         fonte_url=fonte_celular_url, pdf_bytes=None,
                         revisao_json={"conferencia": conf},
                         fonte_reserva=fonte_reserva,
-                        usou_openrouter_fallback=usou_openrouter_fallback)
+                        usou_openrouter_fallback=usou_openrouter_fallback,
+                        texto_limpo=texto_limpo)
     if m.status_processamento != "pendente_revisao":
         raise RuntimeError("montagem reprovada não foi retida pelo gate de persistência")
     _alerta(data_iso, f"Montagem NÃO convergiu ({meta['iteracoes']} iter) e não havia montagem boa. "

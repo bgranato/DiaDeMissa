@@ -314,10 +314,17 @@ _ANCORAS = [
     (r"proclama[çc][aã]o do evangelho", "Proclamação do Evangelho (preâmbulo)", SEV_ALTA),
 ]
 
-# Marcadores de repetição de refrão que aparecem no folheto (ex. "(bis)", "2x")
+# Marcadores de repetição de refrão que aparecem no folheto (ex. "(bis)", "(2x)", "2x")
 # e NÃO são conteúdo litúrgico a ser comparado palavra a palavra. São removidos
 # antes de verificar se a linha do refrão consta do texto-fonte.
-_REFRAO_MARCADOR_RE = re.compile(r"\s*\(bis\)\s*|\b2x\b", re.IGNORECASE)
+# (a) aceita SÓ os marcadores (2x) e (bis); o TEXTO do refrão continua obrigatório.
+_REFRAO_MARCADOR_RE = re.compile(r"\s*\(bis\)\s*|\s*\(2x\)\s*|\b2x\b", re.IGNORECASE)
+
+# Prefixo de numeração do folheto que pode preceder um título (ex. "5. Primeira
+# Leitura"). Ao comparar o título do bloco com o texto-fonte, só esse prefixo
+# ("N. ") é removido — nunca outros prefixos, que continuam sendo comparados
+# integralmente.
+_NUM_PREFIXO_RE = re.compile(r"(?:^|(?<=\s))\d+\.\s+")
 
 
 def _normalizar_refrao(linha: str) -> str:
@@ -578,18 +585,69 @@ _RODAPE_MARCADORES = (
 _IGNORAR_RODAPE_FOLD = {_ascii_fold(w) for w in _IGNORAR_RODAPE}
 
 
-def _texto_fonte_liturgico(src_norm: str) -> str:
-    """Corta o rodapé de publicação do texto-fonte normalizado.
+# Cabeçalhos de zonas NÃO litúrgicas do folheto: avisos da paróquia, campanha,
+# horários e similar. Identificados por cabeçalho da zona (re.search sobre o
+# texto-fonte normalizado). Tudo a partir desse cabeçalho é excluído da
+# contagem de "palavras do folheto faltando", para que palavras dessas zonas
+# (paroquia, horarios, natalinas, inteligencia, artificial...) não gerem
+# falso-positivo. Não se exclui "tudo o que está fora de seção": se uma seção
+# litúrgica obrigatória não for encontrada no PDF, continua divergência crítica.
+_ZONA_NAO_LITURGICA_RE = re.compile(
+    r"avisos?\s+(da\s+)?par[oó]quia|campanha|hor[aá]rios?|informes?|not[íi]cias|"
+    r"par[oó]quia\s+informa|boas[- ]vindas",
+    re.IGNORECASE,
+)
 
-    Usa a ÚLTIMA ocorrência dos marcadores: "Editora Nossa Senhora da Paz"
-    aparece tanto no masthead do topo quanto no rodapé; queremos o rodapé.
+
+def _texto_fonte_liturgico(src_norm: str) -> str:
+    """Corta o rodapé de publicação e zonas não litúrgicas (avisos da paróquia,
+    campanha, horários) do texto-fonte normalizado.
+
+    Exclui SÓ zonas identificadas por cabeçalho (_ZONA_NAO_LITURGICA_RE) ou
+    pelos marcadores conhecidos (_RODAPE_MARCADORES). Não exclui o restante do
+    corpo fora de seção: se uma seção litúrgica obrigatória não for encontrada
+    no PDF, continua divergência crítica.
+
+    Além disso, descarta descrição/créditos de abertura que aparecem ANTES da
+    primeira seção litúrgica reconhecida (número + título). Palavras dessa zona
+    (créditos de cantores, apresentação, data) não estão em nenhum bloco
+    montado e, se mantidas no fonte, gerariam falso-positivo de "conteúdo
+    litúrgico ausente".
     """
-    corte = len(src_norm)
+    # Zona não litúrgica: o corte a partir do cabeçalho fica limitado à PÁGINA
+    # atual, para não descartar conteúdo litúrgico válido que apareça em
+    # páginas posteriores (ex. "campanha" no meio do folheto seguido de
+    # Antífona Mariano / Canto Final). Processa página a página (divisão por
+    # \f) e, dentro de cada página, pula do cabeçalho até o fim só dessa
+    # página — espelhando verificador_lexical._texto_fonte_liturgico.
+    paginas = src_norm.split("\f")
+    partes: list[str] = []
+    for pagina in paginas:
+        m = _ZONA_NAO_LITURGICA_RE.search(pagina)
+        partes.append(pagina[:m.start()] if m else pagina)
+    src_sem_zona = "\f".join(partes)
+    corte = len(src_sem_zona)
+    # Primeira seção litúrgica reconhecida: ignora descrição/créditos de abertura
+    # que precedem a primeira seção (não estão em nenhum bloco montado). O texto
+    # já está normalizado (minúsculas, sem pontuação, uma linha só), então
+    # procuramos divisores ("ritos iniciais") e seções numeradas ("1 canto", "2
+    # primeira leitura", etc.) como marcadores de início do corpo litúrgico.
+    m = re.search(
+        r"\b(?:ritos iniciais|liturgia da palavra|liturgia eucarística|liturgia eucaristica|ritos finais|"
+        r"\d\s+canto\s+de\s+entrada|\d\s+canto\s+final|\d\s+canto\s+de\s+comunhão|\d\s+canto\s+de\s+comunhao|"
+        r"\d\s+canto\s+das\s+ofertas|\d\s+primeira\s+leitura|\d\s+segunda\s+leitura|\d\s+salmo\s+responsorial|"
+        r"\d\s+evangelho|\d\s+profissão\s+de\s+fé|\d\s+profissao\s+de\s+fe|\d\s+oração\s+dos\s+fieis|"
+        r"\d\s+oração\s+dos\s+fiéis|\d\s+creio)\b",
+        src_sem_zona,
+    )
+    if m:
+        corte = min(corte, m.start())
+    # Marcadores conhecidos: corta a partir da última ocorrência (rodapé, não masthead).
     for marca in _RODAPE_MARCADORES:
-        i = src_norm.rfind(marca)
+        i = src_sem_zona.rfind(marca)
         if i > 300:  # só corta se já passou o corpo litúrgico
             corte = min(corte, i)
-    return src_norm[:corte]
+    return src_sem_zona[:corte]
 
 
 _IGNORAR_RODAPE_FOLD = {_ascii_fold(w) for w in _IGNORAR_RODAPE}
@@ -850,7 +908,17 @@ def _checar_referencia_no_fonte(missa: Missa, src_norm: str, achados: list[Achad
 
 
 def _checar_numero_titulo_vs_fonte(missa: Missa, src_norm: str, achados: list[Achado]) -> None:
-    """Título do bloco numerado (numero_folheto N) aparece literal no fonte (1:1)."""
+    """Título do bloco numerado (numero_folheto N) aparece literal no fonte (1:1).
+
+    Aceita o título do folheto com o prefixo de numeração "N. " (números seguidos
+    de ponto e espaço, apenas no início do título): "5. Primeira Leitura" no
+    fonte casa com "Primeira Leitura" da montagem. Outros prefixos não são
+    removidos — se o título não bater nem com nem sem o prefixo numérico,
+    continua sendo divergência.
+    """
+    # Versão do fonte onde só o prefixo de numeração "N. " foi removido:
+    # "5. primeira leitura" -> " primeira leitura".
+    src_sem_num = _NUM_PREFIXO_RE.sub(" ", src_norm)
     for b in missa.blocos:
         ce = _ce(b)
         num = ce.get("numero_folheto")
@@ -859,7 +927,7 @@ def _checar_numero_titulo_vs_fonte(missa: Missa, src_norm: str, achados: list[Ac
         tn = _norm(b.titulo or "")
         if not tn or len(tn) < 5:
             continue
-        if tn in src_norm:
+        if tn in src_norm or tn in src_sem_num:
             continue
         achados.append(Achado(
             SEV_ALTA, b.ordem, b.titulo or "", b.tipo,

@@ -27,10 +27,12 @@ from typing import Optional
 
 from app.schema.missa import Missa
 from app.llm.prompts import SYSTEM_PROMPT, build_user_prompt_mm
+from app.pipeline.secao import ancorar_blocos, dividir_em_secoes, mapear_bloco
 from app.pipeline.structure_llm import (
     _run_coro, _montar_missa, _limpar_cercas, _norm_busca,
     _corrigir_posicao_refrao, _inserir_repeticoes_estrofes,
     _limpar_numero_estrofe_orfao, _dedup_momento_silencio,
+    _TIPO_PARA_CLASSE, _coagir_nulos,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,13 @@ logger = logging.getLogger(__name__)
 # O limite é parte do contrato operacional: configuração não pode aumentá-lo
 # silenciosamente acima das três tentativas aprovadas para esta etapa.
 MAX_ITER_CONFERENCIA = max(1, min(int(os.getenv("CONFERENCIA_MAX_ITER", "3")), 3))
+
+# Seções litúrgicas obrigatórias: se o modelo declarar um bloco desses mas o PDF
+# oficial não tiver a seção correspondente, é divergência crítica (não publica).
+SECOES_OBRIGATORIAS = {
+    "primeira_leitura", "segunda_leitura", "salmo", "salmo_responsorial",
+    "evangelho", "creio", "preces",
+}
 
 # Sinaliza se alguma chamada do pipeline usou o OpenRouter como fallback de
 # retryable do Gemini (503/429/529 esgotados no primário + reserva). É resetado
@@ -996,6 +1005,59 @@ def _corrigir(pdf_bytes: bytes, texto_limpo: str, mapa: dict, missa: Missa,
     return ultima_valida
 
 
+def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+    """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+
+    Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+    ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+    vejam sempre o texto do PDF.
+
+    Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+    - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+    - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+      ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+    - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+      (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+    """
+    secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+
+    blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+    blocos_ancorados = ancorar_blocos(texto_limpo, blocos_originais)
+
+    n_ancorados = len(blocos_ancorados)
+    n_sem_secao = len(blocos_originais) - n_ancorados
+
+    divergencias_extras: list[dict] = []
+    for b in blocos_originais:
+        secao = mapear_bloco(b.get("titulo"), b.get("tipo"))
+        if secao is None:
+            continue  # fala fora do folheto: removido, não é erro de conteúdo
+        if secao in secoes_disponiveis:
+            continue  # seção existe no PDF: foi ancorada
+        if secao in SECOES_OBRIGATORIAS:
+            divergencias_extras.append({
+                "severidade": "critica",
+                "tipo": "bloco",
+                "local": b.get("titulo", "bloco"),
+                "detalhe": (
+                    f"bloco obrigatório '{b.get('titulo')}' (seção {secao}) "
+                    "não encontrado no texto do PDF oficial"
+                ),
+            })
+
+    novos_blocos = []
+    for d in blocos_ancorados:
+        tipo = d.get("tipo")
+        classe = _TIPO_PARA_CLASSE.get(tipo)
+        if classe is None:
+            continue
+        d_limpo = {k: v for k, v in d.items() if k not in ("texto_exato_pdf", "secao")}
+        novos_blocos.append(classe(**_coagir_nulos(d_limpo)))
+
+    missa.blocos = novos_blocos
+    return missa, n_ancorados, n_sem_secao, divergencias_extras
+
+
 def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
                            pdf_celebrante: bytes | None = None,
                            data_hint: Optional[str] = None,
@@ -1023,11 +1085,14 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
     _usou_openrouter_fallback = False
     mapa = gerar_mapa(pdf_bytes)                                   # passo 3
     missa = montar_com_mapa(pdf_bytes, texto_limpo, mapa, data_hint)  # passo 4 (+5 determ.)
+    # ANCORAGEM (item 1): texto do PDF antes de qualquer checagem de divergência.
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+    logger.info("ancoragem: %d blocos ancorados, %d sem seção", n_anc, n_sem)
 
     # Contagem inicial de divergências (melhor que se tem até agora).
     divergencias = _checar_todas_divergencias(
         pdf_bytes, texto_limpo, missa, mapa, fonte_reserva, pdf_celebrante
-    )
+    ) + divs_extras_init
     menor_divergencias = len(divergencias)
     melhor_missa = missa
 
@@ -1059,10 +1124,17 @@ def montar_com_conferencia(pdf_bytes: bytes, texto_limpo: str,
             )
             continue
 
+        # ANCORAGEM (item 1): texto do PDF depois de cada correção, antes de recontar.
+        # divs_extras_init (da ancoragem inicial) é preservado: blocos OBRIGATÓRIOS
+        # cuja seção está ausente no PDF geram divergência crítica que NÃO pode
+        # desaparecer só porque o bloco foi removido pela ancoragem.
+        nova_missa, n_anc, n_sem, _ = _ancorar_blocos_da_missa(nova_missa, texto_limpo)
+        logger.info("ancoragem: %d blocos ancorados, %d sem seção", n_anc, n_sem)
+
         # Recontar divergências da versão corrigida para decidir rollback.
         novas_divergencias = _checar_todas_divergencias(
             pdf_bytes, texto_limpo, nova_missa, mapa, fonte_reserva, pdf_celebrante
-        )
+        ) + divs_extras_init
         n_novas = len(novas_divergencias)
 
         if n_novas > menor_divergencias:

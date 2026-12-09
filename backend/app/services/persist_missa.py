@@ -7,6 +7,7 @@ models SQLAlchemy. Cada bloco do Pydantic é serializado em JSON na coluna
 """
 from __future__ import annotations
 
+import logging
 from datetime import date as _date
 from typing import Optional
 
@@ -69,9 +70,21 @@ def persistir_missa(
     revisao_json: Optional[dict] = None,
     fonte_reserva: bool = False,
     usou_openrouter_fallback: bool = False,
+    texto_limpo: Optional[str] = None,
 ) -> MissaModel:
     """Upsert da missa estruturada, publicando somente com Gauntlet aprovado."""
     data = _parse_data(missa_pydantic.data)
+
+    # ANCORAGEM (item 1, ponto único final): garante que o texto gravado no banco
+    # é sempre o do PDF, independentemente do caminho que trouxe a missa
+    # (montagem convergente, reprocesso seguro ou versão restaurada por rollback).
+    if texto_limpo:
+        from app.pipeline.montagem_convergente import _ancorar_blocos_da_missa
+        missa_pydantic, _n_a, _n_s, _n_d = _ancorar_blocos_da_missa(missa_pydantic, texto_limpo)
+        logging.getLogger(__name__).info(
+            "ancoragem persist: %d blocos ancorados, %d sem seção", _n_a, _n_s
+        )
+
     existente = db.query(MissaModel).filter(MissaModel.data == data).first()
 
     # GUARDA (item 0b) — montagem em FALLBACK nunca substitui uma montagem boa

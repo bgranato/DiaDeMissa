@@ -1,0 +1,1143 @@
+........................................................................ [ 18%]
+..................................................sssss................. [ 37%]
+.....................F.F.F.................F...............F..FFFF...... [ 55%]
+........................................................................ [ 74%]
+.....................................................FFFF...FF.FF....... [ 92%]
+s...........................s                                            [100%]
+=================================== FAILURES ===================================
+_________________ test_data_da_reserva_pdf_extrai_data_da_capa _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1156621e0>
+
+    def test_data_da_reserva_pdf_extrai_data_da_capa(monkeypatch):
+        """Extrai a data da capa do PDF fixo via regex '(\\d{1,2}) de (...) de (\\d{4})'."""
+        conteudo = PDF_RESERVA.read_bytes()
+    
+        def _baixar(*args, **kwargs):
+            class _Resp:
+                content = conteudo
+    
+                def raise_for_status(self):
+                    pass
+    
+            class _Client:
+                def __enter__(self):
+                    return self
+    
+                def __exit__(self, *args):
+                    return False
+    
+                def get(self, url):
+                    return _Resp()
+    
+            return _Client()
+    
+        monkeypatch.setattr(download_mod.httpx, "Client", _baixar)
+        data = _data_da_reserva_pdf()
+>       assert data == date(2026, 12, 1), f"esperava 2026-12-01, veio {data}"
+E       AssertionError: esperava 2026-12-01, veio None
+E       assert None == datetime.date(2026, 12, 1)
+E        +  where datetime.date(2026, 12, 1) = date(2026, 12, 1)
+
+backend/tests/test_fonte_reserva.py:89: AssertionError
+___________ test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf ___________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x115663470>
+
+    def test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf(monkeypatch):
+        """HTML vazio -> datas_disponiveis vazio -> fonte reserva do PDF fixo."""
+        conteudo = PDF_RESERVA.read_bytes()
+    
+        def _baixar(*args, **kwargs):
+            class _Resp:
+                content = conteudo
+    
+                def raise_for_status(self):
+                    pass
+    
+            class _Client:
+                def __enter__(self):
+                    return self
+    
+                def __exit__(self, *args):
+                    return False
+    
+                def get(self, url):
+                    return _Resp()
+    
+            return _Client()
+    
+        monkeypatch.setattr(download_mod.httpx, "Client", _baixar)
+    
+        # HTML sem nenhum link de folheto
+        html = "<html><body>sem folheto aqui</body></html>"
+        datas = datas_disponiveis_ou_reserva(html)
+>       assert datas == [date(2026, 12, 1)], f"esperava [2026-12-01], veio {datas}"
+E       AssertionError: esperava [2026-12-01], veio []
+E       assert [] == [datetime.date(2026, 12, 1)]
+E         
+E         Right contains one more item: datetime.date(2026, 12, 1)
+E         Use -v to get more diff
+
+backend/tests/test_fonte_reserva.py:149: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  app.pipeline.download:download.py:198 Fonte reserva (Loreto Celular) indisponível (https://www.loreto.org.br/folheto-da-missa/): '_Resp' object has no attribute 'text'
+___________ test_montar_com_conferencia_fonte_reserva_sem_celebrante ___________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x115660590>
+
+    def test_montar_com_conferencia_fonte_reserva_sem_celebrante(monkeypatch):
+        """fonte_reserva=True permite pdf_celebrante=None; não levanta ConferenciaIndisponivel."""
+        monkeypatch.setattr(loop_mod, "gerar_mapa", lambda _pdf: {"blocos": []})
+        monkeypatch.setattr(
+            loop_mod, "montar_com_mapa", lambda *a, **k: _MissaMinima()
+        )
+        monkeypatch.setattr(loop_mod, "checar_estrutural_vs_mapa", lambda *a, **k: [])
+        monkeypatch.setattr(loop_mod, "checar_texto_liturgico_vs_fonte", lambda *a, **k: [])
+        monkeypatch.setattr(loop_mod, "checar_cobertura_palavra_a_palavra", lambda *a, **k: [])
+        monkeypatch.setattr(loop_mod, "conferir", lambda *a, **k: [])
+        monkeypatch.setattr(loop_mod, "MAX_ITER_CONFERENCIA", 1)
+    
+>       missa, meta = loop_mod.montar_com_conferencia(
+            b"%PDF-teste", "texto limpo", pdf_celebrante=None, fonte_reserva=True
+        )
+
+backend/tests/test_fonte_reserva.py:185: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/pipeline/montagem_convergente.py:1089: in montar_com_conferencia
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+missa = <tests.test_fonte_reserva._MissaMinima object at 0x115663d10>
+texto_limpo = 'texto limpo'
+
+    def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+        """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+    
+        Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+        ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+        vejam sempre o texto do PDF.
+    
+        Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+        - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+        - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+          ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+        - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+          (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+        """
+        secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+    
+>       blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+E       AttributeError: '_MissaMinima' object has no attribute 'blocos'
+
+backend/app/pipeline/montagem_convergente.py:1024: AttributeError
+_____________ test_montar_e_publicar_fonte_reserva_sem_celebrante ______________
+
+db_session = sessionmaker(class_='Session', bind=Engine(sqlite://), autoflush=True, expire_on_commit=True)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x115663c50>
+tmp_path = PosixPath('/private/var/folders/ds/_5_ld95s2v92d7xxwx9zrth80000gn/T/pytest-of-brunolisboa/pytest-8/test_montar_e_publicar_fonte_r0')
+
+    def test_montar_e_publicar_fonte_reserva_sem_celebrante(db_session, monkeypatch, tmp_path):
+        """Fonte reserva (só Celular do Loreto) monta e fica concluido.
+    
+        Regra antiga (TAREFA 8/9): fonte_reserva forçava pendente_revisao.
+        Regra nova (TAREFA 32 item 1): montagem aprovada na conferência publica
+        direto (concluido/publicada), venha da fonte principal ou da reserva. A
+        ausencia de PDF Celebrante (pdf_celebrante_bytes=None) nao quebra o fluxo.
+        """
+        import app.services.freios_gasto as freios_mod
+    
+        pdf_bytes = PDF_RESERVA.read_bytes()
+        monkeypatch.setattr(download_mod, "CACHE_DIR", tmp_path)
+        (tmp_path / "archive").mkdir()
+        (tmp_path / "archive" / "2026-12-01.pdf").write_bytes(pdf_bytes)
+    
+        monkeypatch.setattr(freios_mod, "pode_montar", lambda data_iso: (True, "ok"))
+        monkeypatch.setattr(freios_mod, "registrar_tentativa", lambda data_iso: None)
+        monkeypatch.setattr(freios_mod, "liberar_credito", lambda *a, **k: None)
+        monkeypatch.setattr(pc, "_custo_no_intervalo", lambda db, inicio: 0.0)
+        monkeypatch.setattr(pc, "_alerta", lambda *a, **k: None)
+    
+        meta = {
+            "conferida": True,
+            "iteracoes": 1,
+            "divergencias_restantes": [],
+            "contrato": {
+                "referencia": "PDF oficial da mesma edição",
+                "metrica": "zero divergências litúrgicas pendentes",
+                "limite_iteracoes": 3,
+                "papeis": {"construtor": "m", "critico": "c", "referencia": "PDF"},
+                "fora_do_escopo": ["paginação"],
+            },
+        }
+        monkeypatch.setattr(
+            loop_mod, "montar_com_conferencia", lambda *a, **k: (_monta_schema(), meta)
+        )
+    
+        sess = db_session()
+        try:
+>           ret = pc.montar_e_publicar(
+                sess,
+                "2026-12-01",
+                pdf_bytes,
+                "texto limpo",
+                pdf_celebrante_bytes=None,
+                fonte_celular_url="https://www.loreto.org.br/wp-content/uploads/2026/11/"
+                "A-Missa-Ano-B-no-01-1o-Domingo-do-Advento_CELULAR-29.11.26.pdf",
+                fonte_reserva=True,
+            )
+
+backend/tests/test_fonte_reserva.py:1061: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/services/publicacao_convergente.py:243: in montar_e_publicar
+    m = persistir_missa(db, missa_pyd, pdf_hash=hash_pdf(pdf_bytes),
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+db = <sqlalchemy.orm.session.Session object at 0x115645610>
+missa_pydantic = Missa(data='2026-12-01', ano_liturgico='C', titulo_celebracao='1º Domingo do Advento', categoria='domingo', descricao=...=None, creditos_cantos=Creditos(entrada=None, ofertas=None, comunhao=None, final=None), palavra_do_dia=None, blocos=[])
+
+    def persistir_missa(
+        db: Session,
+        missa_pydantic: MissaSchema,
+        *,
+        pdf_hash: Optional[str] = None,
+        fonte_url: Optional[str] = None,
+        pdf_bytes: Optional[bytes] = None,
+        revisao_json: Optional[dict] = None,
+        fonte_reserva: bool = False,
+        usou_openrouter_fallback: bool = False,
+        texto_limpo: Optional[str] = None,
+    ) -> MissaModel:
+        """Upsert da missa estruturada, publicando somente com Gauntlet aprovado."""
+        data = _parse_data(missa_pydantic.data)
+    
+        # ANCORAGEM (item 1, ponto único final): garante que o texto gravado no banco
+        # é sempre o do PDF, independentemente do caminho que trouxe a missa
+        # (montagem convergente, reprocesso seguro ou versão restaurada por rollback).
+        if texto_limpo:
+            from app.pipeline.montagem_convergente import _ancorar_blocos_da_missa
+            missa_pydantic, _n_a, _n_s, _n_d = _ancorar_blocos_da_missa(missa_pydantic, texto_limpo)
+>           logging.getLogger(__name__).info(
+                "ancoragem persist: %d blocos ancorados, %d sem seção", _n_a, _n_s
+            )
+E           UnboundLocalError: cannot access local variable 'logging' where it is not associated with a value
+
+backend/app/services/persist_missa.py:84: UnboundLocalError
+______________ test_divergencia_liturgica_baixa_nao_e_publicavel _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x11574b800>
+
+    def test_divergencia_liturgica_baixa_nao_e_publicavel(monkeypatch):
+        """Nenhuma divergência dentro do escopo litúrgico pode passar pelo gate."""
+        missa = _MissaMinima()
+        monkeypatch.setattr(loop, "MAX_ITER_CONFERENCIA", 1)
+        monkeypatch.setattr(loop, "gerar_mapa", lambda _pdf: {"blocos": []})
+        monkeypatch.setattr(loop, "montar_com_mapa", lambda *_args, **_kwargs: missa)
+        monkeypatch.setattr(loop, "checar_estrutural_vs_mapa", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(loop, "checar_texto_liturgico_vs_fonte", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(loop, "checar_cobertura_palavra_a_palavra", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(
+            loop,
+            "conferir",
+            lambda *_args, **_kwargs: [{"severidade": "baixa", "escopo": "conteudo_liturgico"}],
+        )
+        monkeypatch.setattr(loop, "conferir_celebrante", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(loop, "_corrigir", lambda *_args, **_kwargs: missa)
+    
+>       _resultado, meta = loop.montar_com_conferencia(
+            b"%PDF-teste", "texto", pdf_celebrante=b"%PDF-celebrante"
+        )
+
+backend/tests/test_gauntlet_loop.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/pipeline/montagem_convergente.py:1089: in montar_com_conferencia
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+missa = <tests.test_gauntlet_loop._MissaMinima object at 0x115645760>
+texto_limpo = 'texto'
+
+    def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+        """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+    
+        Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+        ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+        vejam sempre o texto do PDF.
+    
+        Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+        - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+        - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+          ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+        - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+          (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+        """
+        secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+    
+>       blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+E       AttributeError: '_MissaMinima' object has no attribute 'blocos'
+
+backend/app/pipeline/montagem_convergente.py:1024: AttributeError
+_______________ test_divergencia_do_celebrante_nao_e_publicavel ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x11562bf50>
+
+    def test_divergencia_do_celebrante_nao_e_publicavel(monkeypatch):
+        missa = _MissaMinima()
+        monkeypatch.setattr(loop, "MAX_ITER_CONFERENCIA", 1)
+        monkeypatch.setattr(loop, "gerar_mapa", lambda _pdf: {"blocos": []})
+        monkeypatch.setattr(loop, "montar_com_mapa", lambda *_args, **_kwargs: missa)
+        monkeypatch.setattr(loop, "checar_estrutural_vs_mapa", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(loop, "checar_texto_liturgico_vs_fonte", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(loop, "checar_cobertura_palavra_a_palavra", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(loop, "conferir", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(
+            loop, "conferir_celebrante",
+            lambda *_args, **_kwargs: [{"severidade": "critica", "escopo": "conteudo_liturgico"}],
+        )
+        monkeypatch.setattr(loop, "_corrigir", lambda *_args, **_kwargs: missa)
+    
+>       _resultado, meta = loop.montar_com_conferencia(
+            b"%PDF-celular", "texto", pdf_celebrante=b"%PDF-celebrante"
+        )
+
+backend/tests/test_gauntlet_loop.py:129: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/pipeline/montagem_convergente.py:1089: in montar_com_conferencia
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+missa = <tests.test_gauntlet_loop._MissaMinima object at 0x115628350>
+texto_limpo = 'texto'
+
+    def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+        """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+    
+        Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+        ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+        vejam sempre o texto do PDF.
+    
+        Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+        - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+        - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+          ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+        - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+          (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+        """
+        secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+    
+>       blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+E       AttributeError: '_MissaMinima' object has no attribute 'blocos'
+
+backend/app/pipeline/montagem_convergente.py:1024: AttributeError
+_____________ test_ultima_correcao_eh_revalidada_antes_do_veredito _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x115670ef0>
+
+    def test_ultima_correcao_eh_revalidada_antes_do_veredito(monkeypatch):
+        """Montagem corrigida com sucesso NÃO pode sair como pendente.
+    
+        Antes da correção, o laço esgotava as iterações e retornava com a lista do
+        check ANTERIOR à última correção: a correção era aplicada, nunca verificada,
+        e um estado final limpo era reportado como divergente.
+        """
+        missa = _MissaMinima()
+        chamadas = {"conferir": 0}
+        _fakes_de_loop(monkeypatch, missa)
+        monkeypatch.setattr(loop, "MAX_ITER_CONFERENCIA", 1)
+    
+        def conferir_diverge_depois_limpa(*_a, **_k):
+            chamadas["conferir"] += 1
+            if chamadas["conferir"] == 1:
+                return [{"severidade": "baixa", "escopo": "conteudo_liturgico",
+                         "detalhe": "divergência que a correção resolve"}]
+            return []
+    
+        monkeypatch.setattr(loop, "conferir", conferir_diverge_depois_limpa)
+    
+>       _resultado, meta = loop.montar_com_conferencia(
+            b"%PDF-teste", "texto", pdf_celebrante=b"%PDF-celebrante"
+        )
+
+backend/tests/test_gauntlet_loop.py:173: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/pipeline/montagem_convergente.py:1089: in montar_com_conferencia
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+missa = <tests.test_gauntlet_loop._MissaMinima object at 0x115670b00>
+texto_limpo = 'texto'
+
+    def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+        """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+    
+        Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+        ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+        vejam sempre o texto do PDF.
+    
+        Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+        - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+        - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+          ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+        - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+          (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+        """
+        secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+    
+>       blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+E       AttributeError: '_MissaMinima' object has no attribute 'blocos'
+
+backend/app/pipeline/montagem_convergente.py:1024: AttributeError
+______________ test_veredito_nao_convergido_reflete_o_check_final ______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x115671280>
+
+    def test_veredito_nao_convergido_reflete_o_check_final(monkeypatch):
+        """No limite de correções, divergencias_restantes é o estado FINAL, fresco."""
+        missa = _MissaMinima()
+        chamadas = {"conferir": 0}
+        _fakes_de_loop(monkeypatch, missa)
+        monkeypatch.setattr(loop, "MAX_ITER_CONFERENCIA", 1)
+    
+        def conferir_mudando(*_a, **_k):
+            chamadas["conferir"] += 1
+            if chamadas["conferir"] == 1:
+                return [{"severidade": "baixa", "escopo": "conteudo_liturgico",
+                         "detalhe": "divergência antiga (check anterior)"}]
+            return [{"severidade": "critica", "escopo": "conteudo_liturgico",
+                     "detalhe": "divergência do estado final"}]
+    
+        monkeypatch.setattr(loop, "conferir", conferir_mudando)
+    
+>       _resultado, meta = loop.montar_com_conferencia(
+            b"%PDF-teste", "texto", pdf_celebrante=b"%PDF-celebrante"
+        )
+
+backend/tests/test_gauntlet_loop.py:200: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/pipeline/montagem_convergente.py:1089: in montar_com_conferencia
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+missa = <tests.test_gauntlet_loop._MissaMinima object at 0x115671bb0>
+texto_limpo = 'texto'
+
+    def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+        """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+    
+        Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+        ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+        vejam sempre o texto do PDF.
+    
+        Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+        - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+        - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+          ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+        - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+          (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+        """
+        secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+    
+>       blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+E       AttributeError: '_MissaMinima' object has no attribute 'blocos'
+
+backend/app/pipeline/montagem_convergente.py:1024: AttributeError
+______________ test_falha_na_correcao_encerra_com_veredito_fresco ______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x115671790>
+
+    def test_falha_na_correcao_encerra_com_veredito_fresco(monkeypatch):
+        """Se `_corrigir` lança exceção, o veredito é a lista do check que motivou
+        a correção (estado não mutado), nunca uma lista vazia ou defasada."""
+        missa = _MissaMinima()
+        _fakes_de_loop(monkeypatch, missa)
+        monkeypatch.setattr(loop, "MAX_ITER_CONFERENCIA", 1)
+        monkeypatch.setattr(
+            loop, "conferir",
+            lambda *_a, **_k: [{"severidade": "baixa", "escopo": "conteudo_liturgico",
+                                "detalhe": "divergência que motivou a correção"}],
+        )
+    
+        def corrigir_falhando(*_a, **_k):
+            raise RuntimeError("correção falhou")
+    
+        monkeypatch.setattr(loop, "_corrigir", corrigir_falhando)
+    
+>       _resultado, meta = loop.montar_com_conferencia(
+            b"%PDF-teste", "texto", pdf_celebrante=b"%PDF-celebrante"
+        )
+
+backend/tests/test_gauntlet_loop.py:227: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/pipeline/montagem_convergente.py:1089: in montar_com_conferencia
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+missa = <tests.test_gauntlet_loop._MissaMinima object at 0x115670650>
+texto_limpo = 'texto'
+
+    def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+        """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+    
+        Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+        ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+        vejam sempre o texto do PDF.
+    
+        Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+        - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+        - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+          ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+        - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+          (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+        """
+        secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+    
+>       blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+E       AttributeError: '_MissaMinima' object has no attribute 'blocos'
+
+backend/app/pipeline/montagem_convergente.py:1024: AttributeError
+______________ test_revisor_json_invalido_depois_valido_converge _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x120b208f0>
+
+    def test_revisor_json_invalido_depois_valido_converge(monkeypatch):
+        """JSON invalido seguido de JSON valido -> o revisor repete e converge."""
+        missa = _MissaMinima()
+        chamadas = {"n": 0}
+        _fakes_de_loop(monkeypatch, missa)
+        monkeypatch.setattr(loop_mod, "MAX_ITER_CONFERENCIA", 1)
+    
+        async def gerar_duas_tentativas(*_a, **_k):
+            chamadas["n"] += 1
+            if chamadas["n"] == 1:
+                return '{"divergencias": ['  # truncado: JSON invalido
+            return '{"divergencias": []}'
+    
+        monkeypatch.setattr(loop_mod, "_gerar", gerar_duas_tentativas)
+    
+>       _resultado, meta = loop_mod.montar_com_conferencia(
+            b"%PDF-teste", "texto", pdf_celebrante=b"%PDF-celebrante"
+        )
+
+backend/tests/test_tarefa28.py:88: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/pipeline/montagem_convergente.py:1089: in montar_com_conferencia
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+missa = <tests.test_tarefa28._MissaMinima object at 0x120b20aa0>
+texto_limpo = 'texto'
+
+    def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+        """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+    
+        Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+        ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+        vejam sempre o texto do PDF.
+    
+        Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+        - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+        - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+          ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+        - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+          (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+        """
+        secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+    
+>       blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+E       AttributeError: '_MissaMinima' object has no attribute 'blocos'
+
+backend/app/pipeline/montagem_convergente.py:1024: AttributeError
+_____________ test_revisor_json_invalido_tres_vezes_esgota_retries _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x120b22180>
+
+    def test_revisor_json_invalido_tres_vezes_esgota_retries(monkeypatch):
+        """JSON invalido 3 vezes -> conferente esgota os retries e falha a iteracao."""
+        missa = _MissaMinima()
+        chamadas = {"n": 0}
+        _fakes_de_loop(monkeypatch, missa)
+        monkeypatch.setattr(loop_mod, "MAX_ITER_CONFERENCIA", 1)
+    
+        async def gerar_sempre_invalido(*_a, **_k):
+            chamadas["n"] += 1
+            return '{"divergencias": ['  # sempre truncado
+    
+        monkeypatch.setattr(loop_mod, "_gerar", gerar_sempre_invalido)
+    
+        with pytest.raises(loop_mod.ConferenciaIndisponivel):
+>           loop_mod.montar_com_conferencia(
+                b"%PDF-teste", "texto", pdf_celebrante=b"%PDF-celebrante"
+            )
+
+backend/tests/test_tarefa28.py:111: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/pipeline/montagem_convergente.py:1089: in montar_com_conferencia
+    missa, n_anc, n_sem, divs_extras_init = _ancorar_blocos_da_missa(missa, texto_limpo)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+missa = <tests.test_tarefa28._MissaMinima object at 0x120b212e0>
+texto_limpo = 'texto'
+
+    def _ancorar_blocos_da_missa(missa: Missa, texto_limpo: str) -> tuple[Missa, int, int, list[dict]]:
+        """Substitui o texto de cada bloco pelo trecho EXATO da seção do PDF.
+    
+        Chamado logo depois de ``montar_com_mapa`` e de cada ``_corrigir``, sempre
+        ANTES de ``_checar_todas_divergencias``, para que o verificador e o banco
+        vejam sempre o texto do PDF.
+    
+        Retorna ``(missa, n_ancorados, n_sem_secao, divergencias_extras)`` onde:
+        - ``n_ancorados``: blocos cuja seção foi encontrada no PDF (texto substituído);
+        - ``n_sem_secao``: blocos removidos por não ter seção correspondente
+          ("fala fora do folheto") ou por a seção declarada não existir no PDF;
+        - ``divergencias_extras``: divergências críticas para blocos OBRIGATÓRIOS
+          (leituras, salmo, evangelho, Creio, orações) cuja seção está ausente no PDF.
+        """
+        secoes_disponiveis = {s.secao for s in dividir_em_secoes(texto_limpo)}
+    
+>       blocos_originais = [b.model_dump() for b in (missa.blocos or [])]
+E       AttributeError: '_MissaMinima' object has no attribute 'blocos'
+
+backend/app/pipeline/montagem_convergente.py:1024: AttributeError
+_______________ test_publicacao_openrouter_convergido_concluido ________________
+
+db_session = sessionmaker(class_='Session', bind=Engine(sqlite://), autoflush=True, expire_on_commit=True)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x121dfbe60>
+tmp_path = PosixPath('/private/var/folders/ds/_5_ld95s2v92d7xxwx9zrth80000gn/T/pytest-of-brunolisboa/pytest-8/test_publicacao_openrouter_con0')
+
+    def test_publicacao_openrouter_convergido_concluido(db_session, monkeypatch, tmp_path):
+        """Item 3a + item 4: OpenRouter convergido -> publicada (concluido)."""
+        import app.services.auditor_missa as auditor_mod
+        monkeypatch.setattr(auditor_mod, "auditar_missa",
+                            lambda _missa: SimpleNamespace(tem_critica=False))
+    
+        pdf_bytes = b"%PDF-1.5 celular fake 2026-12-06"
+        celeb_bytes = b"%PDF-1.5 celebrante fake 2026-12-06"
+        (tmp_path / "archive").mkdir()
+        (tmp_path / "archive" / "2026-12-06.pdf").write_bytes(pdf_bytes)
+        (tmp_path / "archive" / "2026-12-06-celebrante.pdf").write_bytes(celeb_bytes)
+        monkeypatch.setattr(download_mod, "CACHE_DIR", tmp_path)
+    
+        chamadas = {"n": 0}
+        meta = {
+            "conferida": True, "iteracoes": 1, "divergencias_restantes": [],
+            "usou_openrouter_fallback": True,
+            "contrato": {
+                "referencia": "PDF oficial da mesma edicao",
+                "metrica": "zero divergencias liturgicas pendentes",
+                "limite_iteracoes": 3,
+                "papeis": {"construtor": "m", "critico": "c", "referencia": "PDF"},
+                "fora_do_escopo": ["paginacao"],
+            },
+        }
+    
+        def _montar_fake(*a, **k):
+            chamadas["n"] += 1
+            return (_monta_schema("2026-12-06"), meta)
+    
+        monkeypatch.setattr(loop_mod, "montar_com_conferencia", _montar_fake)
+        _fixar_freios(monkeypatch)
+    
+        sess = db_session()
+        try:
+>           ret = pc.montar_e_publicar(
+                sess, "2026-12-06", pdf_bytes, "texto limpo",
+                pdf_celebrante_bytes=celeb_bytes,
+                fonte_celular_url="https://x/celular.pdf",
+                fonte_celebrante_url="https://x/celebrante.pdf",
+                fonte_celular_tipo="celular",
+                fonte_celebrante_tipo="celebrante",
+                fonte_reserva=False,
+            )
+
+backend/tests/test_tarefa28.py:165: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/services/publicacao_convergente.py:243: in montar_e_publicar
+    m = persistir_missa(db, missa_pyd, pdf_hash=hash_pdf(pdf_bytes),
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+db = <sqlalchemy.orm.session.Session object at 0x121df8f80>
+missa_pydantic = Missa(data='2026-12-06', ano_liturgico='C', titulo_celebracao='23º Domingo do Tempo Comum', categoria='domingo', descr...=None, creditos_cantos=Creditos(entrada=None, ofertas=None, comunhao=None, final=None), palavra_do_dia=None, blocos=[])
+
+    def persistir_missa(
+        db: Session,
+        missa_pydantic: MissaSchema,
+        *,
+        pdf_hash: Optional[str] = None,
+        fonte_url: Optional[str] = None,
+        pdf_bytes: Optional[bytes] = None,
+        revisao_json: Optional[dict] = None,
+        fonte_reserva: bool = False,
+        usou_openrouter_fallback: bool = False,
+        texto_limpo: Optional[str] = None,
+    ) -> MissaModel:
+        """Upsert da missa estruturada, publicando somente com Gauntlet aprovado."""
+        data = _parse_data(missa_pydantic.data)
+    
+        # ANCORAGEM (item 1, ponto único final): garante que o texto gravado no banco
+        # é sempre o do PDF, independentemente do caminho que trouxe a missa
+        # (montagem convergente, reprocesso seguro ou versão restaurada por rollback).
+        if texto_limpo:
+            from app.pipeline.montagem_convergente import _ancorar_blocos_da_missa
+            missa_pydantic, _n_a, _n_s, _n_d = _ancorar_blocos_da_missa(missa_pydantic, texto_limpo)
+>           logging.getLogger(__name__).info(
+                "ancoragem persist: %d blocos ancorados, %d sem seção", _n_a, _n_s
+            )
+E           UnboundLocalError: cannot access local variable 'logging' where it is not associated with a value
+
+backend/app/services/persist_missa.py:84: UnboundLocalError
+________ test_publicacao_nao_convergido_proxima_rodada_tenta_sem_cache _________
+
+db_session = sessionmaker(class_='Session', bind=Engine(sqlite://), autoflush=True, expire_on_commit=True)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x120929af0>
+tmp_path = PosixPath('/private/var/folders/ds/_5_ld95s2v92d7xxwx9zrth80000gn/T/pytest-of-brunolisboa/pytest-8/test_publicacao_nao_convergido0')
+
+    def test_publicacao_nao_convergido_proxima_rodada_tenta_sem_cache(db_session, monkeypatch, tmp_path):
+        """Nao convergido -> nao publica e a proxima rodada remonta sem bloqueio de cache."""
+        pdf_bytes = b"%PDF-1.5 celular fake nao convergido"
+        (tmp_path / "archive").mkdir()
+        (tmp_path / "archive" / "2026-12-08.pdf").write_bytes(pdf_bytes)
+        monkeypatch.setattr(download_mod, "CACHE_DIR", tmp_path)
+    
+        chamadas = {"n": 0}
+        meta_nao = {
+            "conferida": False, "iteracoes": 3,
+            "divergencias_restantes": [{"severidade": "critica", "detalhe": "divergencia residual"}],
+            "usou_openrouter_fallback": False,
+            "contrato": {
+                "referencia": "PDF oficial da mesma edicao",
+                "metrica": "zero divergencias liturgicas pendentes",
+                "limite_iteracoes": 3,
+                "papeis": {"construtor": "m", "critico": "c", "referencia": "PDF"},
+                "fora_do_escopo": ["paginacao"],
+            },
+        }
+    
+        def _montar_fake(*a, **k):
+            chamadas["n"] += 1
+            return (_monta_schema("2026-12-08"), meta_nao)
+    
+        monkeypatch.setattr(loop_mod, "montar_com_conferencia", _montar_fake)
+        _fixar_freios(monkeypatch)
+    
+        sess = db_session()
+        try:
+>           ret1 = pc.montar_e_publicar(
+                sess, "2026-12-08", pdf_bytes, "texto limpo",
+                fonte_celular_url="https://x/celular.pdf",
+                fonte_reserva=True,
+            )
+
+backend/tests/test_tarefa28.py:216: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+backend/app/services/publicacao_convergente.py:263: in montar_e_publicar
+    m = persistir_missa(db, missa_pyd, pdf_hash=hash_pdf(pdf_bytes),
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+db = <sqlalchemy.orm.session.Session object at 0x12092a6c0>
+missa_pydantic = Missa(data='2026-12-08', ano_liturgico='C', titulo_celebracao='23º Domingo do Tempo Comum', categoria='domingo', descr...=None, creditos_cantos=Creditos(entrada=None, ofertas=None, comunhao=None, final=None), palavra_do_dia=None, blocos=[])
+
+    def persistir_missa(
+        db: Session,
+        missa_pydantic: MissaSchema,
+        *,
+        pdf_hash: Optional[str] = None,
+        fonte_url: Optional[str] = None,
+        pdf_bytes: Optional[bytes] = None,
+        revisao_json: Optional[dict] = None,
+        fonte_reserva: bool = False,
+        usou_openrouter_fallback: bool = False,
+        texto_limpo: Optional[str] = None,
+    ) -> MissaModel:
+        """Upsert da missa estruturada, publicando somente com Gauntlet aprovado."""
+        data = _parse_data(missa_pydantic.data)
+    
+        # ANCORAGEM (item 1, ponto único final): garante que o texto gravado no banco
+        # é sempre o do PDF, independentemente do caminho que trouxe a missa
+        # (montagem convergente, reprocesso seguro ou versão restaurada por rollback).
+        if texto_limpo:
+            from app.pipeline.montagem_convergente import _ancorar_blocos_da_missa
+            missa_pydantic, _n_a, _n_s, _n_d = _ancorar_blocos_da_missa(missa_pydantic, texto_limpo)
+>           logging.getLogger(__name__).info(
+                "ancoragem persist: %d blocos ancorados, %d sem seção", _n_a, _n_s
+            )
+E           UnboundLocalError: cannot access local variable 'logging' where it is not associated with a value
+
+backend/app/services/persist_missa.py:84: UnboundLocalError
+______________ test_caso_real_08_12_correcao_por_trecho_converge _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x121df9580>
+caplog = <_pytest.logging.LogCaptureFixture object at 0x121df9c40>
+
+    def test_caso_real_08_12_correcao_por_trecho_converge(monkeypatch, caplog):
+        """Omissão 'Rastejarás sobre o ventre e' corrigida pelo texto_limpo;
+        orarem→oremos; referência do Salmo preenchida; divergências não aumentam."""
+        missa = _missa_base()
+        missa.blocos = [
+            _bloco_leitura_omissa(),
+            _bloco_sem_ref_salmo(),
+            _bloco_oracoes_com_orarem(),
+        ]
+    
+        # Dublê: primeira conferência encontra divergências, segunda fica limpa.
+        chamadas = {"conferir": 0, "gerar_json": 0}
+    
+        def conferir_fake(pdf_bytes, m):
+            chamadas["conferir"] += 1
+            if chamadas["conferir"] == 1:
+                return [
+                    {"severidade": "critica", "escopo": "conteudo_liturgico",
+                     "local": "Primeira Leitura · texto",
+                     "detalhe": "omissão: Rastejarás sobre o ventre e v.14"},
+                    {"severidade": "critica", "escopo": "conteudo_liturgico",
+                     "local": "Orações dos Fiéis · turnos",
+                     "detalhe": "palavra fora do fonte: orarem em vez de oremos"},
+                    {"severidade": "critica", "escopo": "conteudo_liturgico",
+                     "local": "Salmo Responsorial · referência",
+                     "detalhe": "referência do Salmo ausente"},
+                ]
+            return []
+    
+        monkeypatch.setattr(loop_mod, "gerar_mapa", lambda _pdf: {"blocos": []})
+        monkeypatch.setattr(loop_mod, "montar_com_mapa", lambda *_a, **_k: missa)
+        monkeypatch.setattr(loop_mod, "checar_estrutural_vs_mapa", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "checar_texto_liturgico_vs_fonte", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "checar_cobertura_palavra_a_palavra", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "conferir_celebrante", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "conferir", conferir_fake)
+        monkeypatch.setattr(loop_mod, "MAX_ITER_CONFERENCIA", 3)
+        caplog.set_level(logging.INFO, logger="app.pipeline.montagem_convergente")
+    
+        def gerar_json_correcao(*_a, **_k):
+            """Devolve só os blocos corrigidos (novo contrato de patch)."""
+            chamadas["gerar_json"] += 1
+            return {
+                "blocos_corrigidos": [
+                    {
+                        "ordem": 1,
+                        "titulo": "Primeira Leitura",
+                        "bloco": {
+                            "tipo": "leitura",
+                            "ordem": 1,
+                            "numero_folheto": 1,
+                            "titulo": "Primeira Leitura",
+                            "categoria": "primeira_leitura",
+                            "referencia": "Êxodo 3,1-10",
+                            "versiculos": [
+                                {"numero": 1, "texto": "Moisés estava apascentando o rebanho de Jetro."},
+                                {"numero": 14, "texto": "Rastejarás sobre o ventre e o pó da terra comerás."},
+                            ],
+                            "conclusao": "Palavra do Senhor.",
+                        },
+                    },
+                    {
+                        "ordem": 2,
+                        "titulo": "Salmo Responsorial",
+                        "bloco": {
+                            "tipo": "salmo",
+                            "ordem": 2,
+                            "numero_folheto": 2,
+                            "titulo": "Salmo Responsorial",
+                            "referencia": "Sl 121",
+                            "refrao": ["Nosso socorro está no nome do Senhor."],
+                            "estrofes": [["Levantei os olhos para os montes"]],
+                        },
+                    },
+                    {
+                        "ordem": 3,
+                        "titulo": "Orações dos Fiéis",
+                        "bloco": {
+                            "tipo": "dialogo",
+                            "ordem": 3,
+                            "numero_folheto": 3,
+                            "titulo": "Orações dos Fiéis",
+                            "turnos": [
+                                {"falante": "P", "texto": "Irmãos e irmãs, elevemos a nossa oração a Deus, nosso Pai."},
+                                {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},
+                                {"falante": "P", "texto": "Pela Igreja, para que seja fiel ao Evangelho."},
+                                {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},
+                                {"falante": "P", "texto": "Que todos possam oremos em comunhão."},
+                                {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},
+                            ],
+                        },
+                    },
+                ]
+            }
+    
+        monkeypatch.setattr(loop_mod, "_gerar_json_com_retry", gerar_json_correcao)
+    
+        resultado, meta = loop_mod.montar_com_conferencia(
+            b"%PDF", TEXTO_LIMPO_08_12, pdf_celebrante=b"%PDF-celebrante"
+        )
+    
+>       assert meta["conferida"] is True, f"esperava convergido, meta={meta}"
+E       AssertionError: esperava convergido, meta={'conferida': False, 'iteracoes': 3, 'divergencias_restantes': [{'severidade': 'critica', 'tipo': 'bloco', 'local': 'Primeira Leitura', 'detalhe': "bloco obrigatório 'Primeira Leitura' (seção primeira_leitura) não encontrado no texto do PDF oficial"}, {'severidade': 'critica', 'tipo': 'bloco', 'local': 'Salmo Responsorial', 'detalhe': "bloco obrigatório 'Salmo Responsorial' (seção salmo) não encontrado no texto do PDF oficial"}], 'mapa': {'blocos': []}, 'contrato': {'objetivo': 'fidelidade do conteúdo e da hierarquia litúrgicos ao PDF oficial', 'referencia': 'PDF oficial da mesma edição — versão Celular', 'metrica': 'zero divergências litúrgicas pendentes', 'limite_iteracoes': 3, 'fora_do_escopo': ['projeto editorial', 'diagramação', 'paginação', 'cores', 'tipografia', 'imagens'], 'papeis': {'construtor': 'montagem a partir do PDF oficial versão Celular', 'critico': 'conferente em contexto separado, sem o raciocínio do construtor', 'referencia': 'mapa litúrgico + texto extraído do PDF Celular'}, 'fontes': {'principal': 'Celular: única fonte de extração e estruturação', 'secundaria': 'Celebrante: conferência de falas do presidente, rubricas e Oração Eucarística', 'vedada_para_extracao': 'Assembleia: nunca usada como fallback ou fonte de extração'}}, 'usou_openrouter_fallback': False, 'fontes': {'principal': 'celular', 'secundaria': 'celebrante'}}
+E       assert False is True
+
+backend/tests/test_tarefa35.py:322: AssertionError
+------------------------------ Captured log call -------------------------------
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1090 ancoragem: 0 blocos ancorados, 3 sem seção
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1116 iteração 1: 5 divergência(s) litúrgica(s) — corrigindo
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1001 correção convergiu na tentativa 1
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1132 ancoragem: 0 blocos ancorados, 0 sem seção
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1116 iteração 2: 2 divergência(s) litúrgica(s) — corrigindo
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1001 correção convergiu na tentativa 1
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1132 ancoragem: 0 blocos ancorados, 0 sem seção
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1116 iteração 3: 2 divergência(s) litúrgica(s) — corrigindo
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1001 correção convergiu na tentativa 1
+INFO     app.pipeline.montagem_convergente:montagem_convergente.py:1132 ancoragem: 0 blocos ancorados, 0 sem seção
+_______________ test_blocos_sem_divergencia_permanecem_identicos _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x121dfb290>
+
+    def test_blocos_sem_divergencia_permanecem_identicos(monkeypatch):
+        """Bloco NÃO citado na correção permanece byte-a-byte idêntico; o citado
+        recebe o patch (apenas palavras já existentes no texto_limpo)."""
+        missa = _missa_base()
+        bloco_leitura = _bloco_leitura_omissa()          # ordem 1 — será corrigido
+        bloco_salmo = _bloco_sem_ref_salmo()             # ordem 2 — NÃO citado
+        missa.blocos = [bloco_leitura, bloco_salmo]
+    
+        chamadas = {"n": 0}
+    
+        def conferir_fake(pdf_bytes, m):
+            chamadas["n"] += 1
+            if chamadas["n"] == 1:
+                return [{"severidade": "critica", "detalhe": "divergência no bloco 1"}]
+            return []
+    
+        # Cópia do bloco salmo ANTES da correção, para comparar byte-a-byte depois.
+        salmo_antes = bloco_salmo.model_dump()
+    
+        def gerar_json_somente_bloco1(*_a, **_k):
+            """Corrige apenas o bloco de ordem 1, usando palavras do texto_limpo."""
+            return {
+                "blocos_corrigidos": [
+                    {
+                        "ordem": 1,
+                        "titulo": "Primeira Leitura",
+                        "bloco": {
+                            "tipo": "leitura",
+                            "ordem": 1,
+                            "numero_folheto": 1,
+                            "titulo": "Primeira Leitura",
+                            "categoria": "primeira_leitura",
+                            "referencia": "Êxodo 3,1-10",
+                            "versiculos": [
+                                {"numero": 1, "texto": "Moisés estava apascentando o rebanho de Jetro, sacerdote de Midiã."}
+                            ],
+                            "conclusao": "Palavra do Senhor.",
+                        },
+                    }
+                ]
+            }
+    
+        monkeypatch.setattr(loop_mod, "gerar_mapa", lambda _pdf: {"blocos": []})
+        monkeypatch.setattr(loop_mod, "montar_com_mapa", lambda *_a, **_k: missa)
+        monkeypatch.setattr(loop_mod, "checar_estrutural_vs_mapa", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "checar_texto_liturgico_vs_fonte", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "checar_cobertura_palavra_a_palavra", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "conferir_celebrante", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "conferir", conferir_fake)
+        monkeypatch.setattr(loop_mod, "MAX_ITER_CONFERENCIA", 3)
+        monkeypatch.setattr(loop_mod, "_gerar_json_com_retry", gerar_json_somente_bloco1)
+    
+        resultado, meta = loop_mod.montar_com_conferencia(
+            b"%PDF", TEXTO_LIMPO_08_12, pdf_celebrante=b"%PDF-celebrante"
+        )
+    
+>       assert meta["conferida"] is True
+E       assert False is True
+
+backend/tests/test_tarefa35.py:408: AssertionError
+____________ test_correcao_palavra_inexistente_no_fonte_e_rejeitada ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x115381790>
+caplog = <_pytest.logging.LogCaptureFixture object at 0x115383620>
+
+    def test_correcao_palavra_inexistente_no_fonte_e_rejeitada(monkeypatch, caplog):
+        """Se o bloco corrigido contém palavra que não está no texto_limpo,
+        _corrigir rejeita e mantém a última versão válida."""
+        missa = _missa_base()
+        missa.blocos = [_bloco_leitura_omissa()]
+    
+        chamadas = {"n": 0}
+    
+        def conferir_sempre_divergencia(pdf_bytes, m):
+            chamadas["n"] += 1
+            return [{"severidade": "critica", "detalhe": "residual"}]
+    
+        def gerar_json_com_palavra_inexistente(*_a, **_k):
+            """Devolve bloco com palavra 'zzzxyz' que não existe no texto_limpo."""
+            return {
+                "blocos_corrigidos": [
+                    {
+                        "ordem": 1,
+                        "titulo": "Primeira Leitura",
+                        "bloco": {
+                            "tipo": "leitura",
+                            "ordem": 1,
+                            "numero_folheto": 1,
+                            "titulo": "Primeira Leitura",
+                            "categoria": "primeira_leitura",
+                            "referencia": "Êxodo 3,1-10",
+                            "versiculos": [
+                                {"numero": 1, "texto": "Moisés estava apascentando o rebanho de Jetro. zzzxyz invalido."}
+                            ],
+                            "conclusao": "Palavra do Senhor.",
+                        },
+                    }
+                ]
+            }
+    
+        monkeypatch.setattr(loop_mod, "gerar_mapa", lambda _pdf: {"blocos": []})
+        monkeypatch.setattr(loop_mod, "montar_com_mapa", lambda *_a, **_k: missa)
+        monkeypatch.setattr(loop_mod, "checar_estrutural_vs_mapa", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "checar_texto_liturgico_vs_fonte", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "checar_cobertura_palavra_a_palavra", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "conferir_celebrante", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "conferir", conferir_sempre_divergencia)
+        monkeypatch.setattr(loop_mod, "MAX_ITER_CONFERENCIA", 3)
+        monkeypatch.setattr(loop_mod, "_gerar_json_com_retry", gerar_json_com_palavra_inexistente)
+        caplog.set_level(logging.WARNING, logger="app.pipeline.montagem_convergente")
+    
+        resultado, meta = loop_mod.montar_com_conferencia(
+            b"%PDF", TEXTO_LIMPO_08_12, pdf_celebrante=b"%PDF-celebrante"
+        )
+    
+        # Não convergiu (a palavra inexistente faz a correção ser rejeitada a cada iteração)
+        assert meta["conferida"] is False
+        # A palavra 'zzzxyz' não entrou na montagem (rejeitada)
+        texto_final = " ".join(
+>           v.texto for v in (resultado.blocos[0].versiculos or [])
+        )
+E       IndexError: list index out of range
+
+backend/tests/test_tarefa35.py:516: IndexError
+_________________ test_iteracao_que_piora_e_descarte_rollback __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x120896360>
+caplog = <_pytest.logging.LogCaptureFixture object at 0x120895c70>
+
+    def test_iteracao_que_piora_e_descarte_rollback(monkeypatch, caplog):
+        """Se uma iteração aumenta o número de divergências, ela é descartada
+        e a melhor versão anterior é mantida (rollback, não conta como progresso).
+    
+        Fluxo:
+          - c=1 (inicial): 1 divergência (orarem).           -> melhor = inicial
+          - iter 1: corr1 (oremos) -> versão A.
+          - c=2 (versão A): 1 divergência residual.          -> não melhora, não piora
+          - iter 2: corr2 (patch válido, mas conferência vê 2). -> PIOROU
+          - c=3 (versão B): 2 divergências.                  -> rollback para melhor (inicial)
+          - c=4 (recheck do melhor restaurado): 1 divergência (orarem ainda lá).
+          - iter 3: corr3 (oremos, completa) -> versão C.
+          - c=5 (versão C): 0 divergências.                  -> convergiu
+        """
+        missa = _missa_base()
+        missa.blocos = [_bloco_oracoes_com_orarem()]
+    
+        chamadas = {"conferir": 0, "gerar_json": 0}
+    
+        def conferir_fake(pdf_bytes, m):
+            chamadas["conferir"] += 1
+            c = chamadas["conferir"]
+            if c == 1:
+                return [{"severidade": "critica", "detalhe": "orarem fora do fonte"}]
+            if c == 2:
+                return [{"severidade": "critica", "detalhe": "residual: oração incompleta"}]
+            if c == 3:
+                return [  # piorou: 2 divergências -> dispara rollback
+                    {"severidade": "critica", "detalhe": "residual: oração incompleta"},
+                    {"severidade": "critica", "detalhe": "referência inválida"},
+                ]
+            if c == 4:
+                return [{"severidade": "critica", "detalhe": "orarem fora do fonte"}]
+            return []  # c=5: convergiu
+    
+        def gerar_json_alternado(*_a, **_k):
+            chamadas["gerar_json"] += 1
+            # Todas as correções devolvem 'oremos' (válido). O que varia é o que a
+            # conferência (mock) enxerga em cada versão, simulando melhora/estagnação/piora.
+            return {
+                "blocos_corrigidos": [
+                    {
+                        "ordem": 3,
+                        "titulo": "Orações dos Fiéis",
+                        "bloco": {
+                            "tipo": "dialogo",
+                            "ordem": 3,
+                            "numero_folheto": 3,
+                            "titulo": "Orações dos Fiéis",
+                            "turnos": [
+                                {"falante": "P", "texto": "Irmãos e irmãs, elevemos a nossa oração a Deus, nosso Pai."},
+                                {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},
+                                {"falante": "P", "texto": "Pela Igreja, para que seja fiel ao Evangelho."},
+                                {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},
+                                {"falante": "P", "texto": "Que todos possam oremos em comunhão."},
+                                {"falante": "T", "texto": "Senhor, ouvi a nossa oração."},
+                            ],
+                        },
+                    }
+                ]
+            }
+    
+        monkeypatch.setattr(loop_mod, "gerar_mapa", lambda _pdf: {"blocos": []})
+        monkeypatch.setattr(loop_mod, "montar_com_mapa", lambda *_a, **_k: missa)
+        monkeypatch.setattr(loop_mod, "checar_estrutural_vs_mapa", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "checar_texto_liturgico_vs_fonte", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "checar_cobertura_palavra_a_palavra", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "conferir_celebrante", lambda *_a, **_k: [])
+        monkeypatch.setattr(loop_mod, "conferir", conferir_fake)
+        monkeypatch.setattr(loop_mod, "MAX_ITER_CONFERENCIA", 3)
+        monkeypatch.setattr(loop_mod, "_gerar_json_com_retry", gerar_json_alternado)
+        caplog.set_level(logging.WARNING, logger="app.pipeline.montagem_convergente")
+    
+        resultado, meta = loop_mod.montar_com_conferencia(
+            b"%PDF", TEXTO_LIMPO_08_12, pdf_celebrante=b"%PDF-celebrante"
+        )
+    
+        # Convergiu após o rollback (não na 1ª iteração).
+        assert meta["conferida"] is True, f"esperava convergido após rollback, meta={meta}"
+        assert meta["iteracoes"] == 3, f"esperava 3 iterações, veio {meta['iteracoes']}"
+        assert chamadas["gerar_json"] == 3, f"esperava 3 correções, veio {chamadas['gerar_json']}"
+        assert chamadas["conferir"] == 5, f"esperava 5 conferências, veio {chamadas['conferir']}"
+        # A melhor versão restaurada depois do rollback levou à correção final com 'oremos';
+        # nem 'orarem' nem palavra inválida ('qqqqq') entram no texto final.
+>       dialogo = resultado.blocos[0]
+E       IndexError: list index out of range
+
+backend/tests/test_tarefa35.py:609: IndexError
+------------------------------ Captured log call -------------------------------
+WARNING  app.pipeline.montagem_convergente:montagem_convergente.py:1142 iteração 2 piorou (2 > 1) — descartada, restaurando melhor
+=============================== warnings summary ===============================
+backend/.venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:284: 10 warnings
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/pydantic/_internal/_config.py:284: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.7/migration/
+    warnings.warn(DEPRECATION_MESSAGE, DeprecationWarning)
+
+backend/.venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/passlib/utils/__init__.py:854: DeprecationWarning: 'crypt' is deprecated and slated for removal in Python 3.13
+    from crypt import crypt as _crypt
+
+backend/tests/test_security_optional.py::test_token_aceita_id_numerico_e_grava_sub_como_texto
+  /Users/brunolisboa/Library/CloudStorage/Dropbox/_Jobs_Macbook_Bruno/_Projetos Campana/DiaDeMissa/backend/.venv/lib/python3.12/site-packages/jose/jwt.py:311: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = timegm(datetime.utcnow().utctimetuple())
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED backend/tests/test_fonte_reserva.py::test_data_da_reserva_pdf_extrai_data_da_capa
+FAILED backend/tests/test_fonte_reserva.py::test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf
+FAILED backend/tests/test_fonte_reserva.py::test_montar_com_conferencia_fonte_reserva_sem_celebrante
+FAILED backend/tests/test_fonte_reserva.py::test_montar_e_publicar_fonte_reserva_sem_celebrante
+FAILED backend/tests/test_gauntlet_loop.py::test_divergencia_liturgica_baixa_nao_e_publicavel
+FAILED backend/tests/test_gauntlet_loop.py::test_divergencia_do_celebrante_nao_e_publicavel
+FAILED backend/tests/test_gauntlet_loop.py::test_ultima_correcao_eh_revalidada_antes_do_veredito
+FAILED backend/tests/test_gauntlet_loop.py::test_veredito_nao_convergido_reflete_o_check_final
+FAILED backend/tests/test_gauntlet_loop.py::test_falha_na_correcao_encerra_com_veredito_fresco
+FAILED backend/tests/test_tarefa28.py::test_revisor_json_invalido_depois_valido_converge
+FAILED backend/tests/test_tarefa28.py::test_revisor_json_invalido_tres_vezes_esgota_retries
+FAILED backend/tests/test_tarefa28.py::test_publicacao_openrouter_convergido_concluido
+FAILED backend/tests/test_tarefa28.py::test_publicacao_nao_convergido_proxima_rodada_tenta_sem_cache
+FAILED backend/tests/test_tarefa35.py::test_caso_real_08_12_correcao_por_trecho_converge
+FAILED backend/tests/test_tarefa35.py::test_blocos_sem_divergencia_permanecem_identicos
+FAILED backend/tests/test_tarefa35.py::test_correcao_palavra_inexistente_no_fonte_e_rejeitada
+FAILED backend/tests/test_tarefa35.py::test_iteracao_que_piora_e_descarte_rollback
+17 failed, 365 passed, 7 skipped, 12 warnings in 9.21s

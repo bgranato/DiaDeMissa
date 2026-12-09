@@ -45,6 +45,18 @@ _RODAPE_MARCADORES = (
     "publicacao da comissao",
 )
 
+# Cabeçalhos de zonas NÃO litúrgicas do folheto: avisos da paróquia, campanha,
+# horários e similar. Tudo a partir desses cabeçalhos até o fim da página é
+# excluído do vocabulário-fonte, para que palavras dessas zonas (paroquia,
+# horarios, natalinas, inteligencia, artificial...) não contem como
+# "palavras do folheto faltando". São identificadas POR CABEÇALHO da zona ou
+# por linhas repetidas entre páginas (veja _texto_fonte_liturgico).
+_ZONA_NAO_LITURGICA_RE = re.compile(
+    r"^(avisos?\s+(da\s+)?par[oó]quia|campanha|hor[aá]rios?|informes?|not[íi]cias|"
+    r"par[oó]quia\s+informa|boas[- ]vindas)\b",
+    re.IGNORECASE,
+)
+
 # Palavras de masthead/rodapé de publicação + rótulos estruturais/rubricas que
 # legitimamente NÃO vão para a montagem. Evitam falso-positivo na cobertura.
 # São explicitamente ignoradas (não entram no vocabulário nem geram suspeita).
@@ -86,34 +98,50 @@ def _palavras(texto: str):
 
 
 def _texto_fonte_liturgico(texto_limpo: str) -> str:
-    """Remove o rodapé de publicação do texto-fonte.
+    """Remove do texto-fonte as zonas NÃO litúrgicas (rodapé, avisos da paróquia,
+    campanha, horários) antes de construir o vocabulário.
 
-    Detecta rodapé por repetição entre páginas (linhas idênticas que aparecem
-    em duas ou mais páginas, separadas pelo marcador ``\\f`` injetado pelo
-    extrator) e corta também pelos marcadores conhecidos
-    (_RODAPE_MARCADORES). Tudo a partir do primeiro marcador de rodapé
-    é descartado, de modo que palavras como "episcopal", "musica",
-    "pastoral", "vicariato" não entrem no vocabulário.
+    Detecção das zonas a excluir:
+    - linhas repetidas entre >= 2 páginas (rodapé/cabeçalho que se repete);
+    - cabeçalho de zona não litúrgica (_ZONA_NAO_LITURGICA_RE: avisos da
+      paróquia, campanha, horários...) — a partir dessa linha até o fim da
+      página é descartado.
+    Tudo o que resta (inclusive seções litúrgicas do corpo) é mantido: NÃO se
+    exclui "tudo o que está fora de seção"; se uma seção litúrgica obrigatória
+    não for encontrada no PDF, isso continua sendo divergência crítica.
     """
     paginas = texto_limpo.split("\f")
 
-    # Linhas que aparecem em >= 2 páginas são candidato a rodapé/cabeçalho.
+    # Linhas que aparecem em >= 2 páginas são candidato a rodapé/cabeçalho repetido.
     linha_contagem: Counter[str] = Counter()
     for pagina in paginas:
         linhas_pagina = {linha.strip() for linha in pagina.split("\n") if linha.strip()}
         for linha in linhas_pagina:
             linha_contagem[linha] += 1
-    linhas_rodape = {
+    linhas_repetidas = {
         linha for linha, contagem in linha_contagem.items()
         if contagem >= 2 and len(linha) > 3
     }
 
     paginas_limpas: list[str] = []
     for pagina in paginas:
-        linhas_limpas = [
-            linha for linha in pagina.split("\n")
-            if linha.strip() and linha.strip() not in linhas_rodape
-        ]
+        linhas = pagina.split("\n")
+        linhas_limpas = []
+        pular_zona = False  # dentro de uma zona não litúrgica (avisos/campanha/horários)
+        for linha in linhas:
+            s = linha.strip()
+            if not s:
+                linhas_limpas.append(linha)
+                continue
+            # Cabeçalho de zona não litúrgica: inicia zona a pular até fim da página.
+            if _ZONA_NAO_LITURGICA_RE.match(s):
+                pular_zona = True
+                continue
+            if pular_zona:
+                continue  # permanece pulando até o fim desta página
+            if s in linhas_repetidas:
+                continue  # rodapé repetido entre páginas
+            linhas_limpas.append(linha)
         paginas_limpas.append("\n".join(linhas_limpas))
 
     texto_sem_rodape = "\f".join(paginas_limpas)
@@ -136,7 +164,13 @@ def vocabulario_fonte(texto_limpo: str) -> set[str]:
     vocabulário, evitando falso-positivo com palavras de créditos/publicação.
     """
     vocab: set[str] = set()
-    for w in _palavras(_texto_fonte_liturgico(texto_limpo)):
+    # O vocabulário é construído a partir do TEXTO COMPLETO (antes do corte de
+    # rodapé/zona não litúrgica), para que conteúdo litúrgico válido que venha
+    # APÓS um cabeçalho de campanha no mesmo PDF (ex. Antífona Mariano, Canto
+    # Final numa única página) permaneça no vocabulário. O corte por zona
+    # não-litúrgica serve apenas para evitar falso-positivo de palavras de
+    # rodapé/crédito como "faltando" — nunca para remover seções litúrgicas.
+    for w in _palavras(texto_limpo):
         k = _key(w)
         if k:
             vocab.add(k)
