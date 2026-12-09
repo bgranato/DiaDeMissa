@@ -5,9 +5,10 @@ import httpx
 import logging
 import os
 import tempfile
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from app.core.database import SessionLocal
 from app.core.pipeline_version import pipeline_version
@@ -175,7 +176,7 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
         um único alvo, as chaves dele (missa_id, data, hash...) são espelhadas no
         topo para manter o contrato antigo.
     """
-    hoje = date.today()
+    hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
     verificador = data_referencia is None
     modo = "verificador" if verificador else "explícito"
     logger.info(
@@ -213,11 +214,33 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
                 alvos_pagina = alvos_reserva
                 veio_da_reserva = True
                 fontes_reserva = getattr(alvos_reserva, "fontes", {})
-        alvos = sorted(d for d in alvos_pagina if d >= hoje)[:2]
+        alvos_futuras = sorted(d for d in alvos_pagina if d >= hoje)[:2]
+
+        # Candidatas passadas: pendente_revisao dos últimos 14 dias (máx 2),
+        # fuso America/Sao_Paulo. Nunca usa != "concluido".
+        fontes_passadas: dict[date, str] = {}
+        db_passadas = SessionLocal()
+        try:
+            data_limite = hoje - timedelta(days=14)
+            candidatas_passadas = (
+                db_passadas.query(MissaModel)
+                .filter(MissaModel.status_processamento == "pendente_revisao")
+                .filter(MissaModel.data >= data_limite)
+                .filter(MissaModel.data < hoje)
+                .order_by(MissaModel.data.desc())
+                .limit(2)
+                .all()
+            )
+            fontes_passadas = {c.data: c.fonte_pdf_url for c in candidatas_passadas}
+        finally:
+            db_passadas.close()
+
+        alvos = alvos_futuras + sorted(fontes_passadas.keys(), reverse=True)
     else:
         alvos = [data_referencia]
         veio_da_reserva = False
         fontes_reserva = {}
+        fontes_passadas = {}
     if not alvos:
         logger.info("Nenhuma edição nova nas fontes oficiais (hoje=%s) — sem download, sem LLM.", hoje)
         return {
@@ -242,6 +265,7 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
                     verificador=verificador,
                     fonte_reserva=veio_da_reserva,
                     fonte_reserva_fonte=fontes_reserva.get(data_alvo),
+                    fonte_url_passada=fontes_passadas.get(data_alvo),
                 )
             except Exception as e:
                 logger.exception("Falha ao processar edição %s", data_alvo)
@@ -272,19 +296,25 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
 
 def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificador: bool,
                       fonte_reserva: bool = False,
-                      fonte_reserva_fonte: FonteFolheto | None = None) -> dict:
+                      fonte_reserva_fonte: FonteFolheto | None = None,
+                      fonte_url_passada: str | None = None) -> dict:
     """Baixa, arquiva e monta uma edição. Uma falha aqui não zera as demais.
 
     Quando fonte_reserva=True (página oficial sem datas), usa a versão Celular
     como única fonte — sem Celebrante, sem validação cruzada de arquivos. A URL
     vem de ``fonte_reserva_fonte`` (Loreto Celular ou PDF fixo); na ausência
     dela, cai no PDF fixo da Arquidiocese.
+
+    Quando fonte_url_passada é informada (candidata passada pendente_revisao),
+    o PDF é baixado da URL já gravada no banco (fonte_pdf_url) e a montagem usa
+    o mesmo caminho de produção (montar_com_conferencia + persistir_missa).
     """
     iso = data_alvo.isoformat()
+    eh_passada = fonte_url_passada is not None
 
     # PULO barato (só modo verificador): montagem concluída + Gauntlet completo
     # → sem download e sem LLM. É o "montou 1x, espera a próxima".
-    if verificador and not forcar:
+    if verificador and not forcar and not eh_passada:
         publicada = (
             db.query(MissaModel)
             .filter(MissaModel.data == data_alvo)
@@ -300,7 +330,25 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
                 "missa_id": publicada.id,
             }
 
-    if fonte_reserva:
+    if eh_passada:
+        # Candidata passada: baixar a fonte_pdf_url já gravada no banco.
+        if not fonte_url_passada:
+            logger.warning("Missa %s (pendente_revisao, passado): fonte_pdf_url vazia — pulando sem tentativa", iso)
+            return {"status": "pulado_sem_tentativa", "motivo": "fonte_pdf_url vazia", "data": iso}
+        try:
+            with httpx.Client(timeout=httpx.Timeout(TIMEOUT), follow_redirects=True, headers=HTTP_HEADERS) as client:
+                resposta = client.get(fonte_url_passada)
+                resposta.raise_for_status()
+                conteudo = resposta.content
+        except Exception as e:
+            logger.exception("Falha ao baixar PDF da fonte gravada (%s) para %s", fonte_url_passada, iso)
+            return {"status": "erro_download", "motivo": str(e), "data": iso}
+        _validar_pdf(conteudo, "Celular")
+        fonte_celular = FonteFolheto(data=data_alvo, tipo="celular", url=fonte_url_passada, titulo="")
+        fonte_celebrante = None
+        conteudo_celebrante = None
+        fonte_reserva = True
+    elif fonte_reserva:
         # Fonte reserva: baixar a edição Celular resolvida (Loreto primeiro; PDF
         # fixo da Arquidiocese como fallback), sem Celebrante.
         url_reserva = fonte_reserva_fonte.url if fonte_reserva_fonte is not None else PDF_URL
@@ -369,6 +417,14 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
     from app.pipeline.clean import limpar
     from app.pipeline.extract import extrair_texto_estruturado
     from app.services.publicacao_convergente import montar_e_publicar
+
+    # Re-leitura de status antes da persistência (segurança contra corrida).
+    # Aborta se a missa já foi concluída por outra execução.
+    if eh_passada:
+        missa_atual = db.query(MissaModel).filter(MissaModel.data == data_alvo).first()
+        if missa_atual is not None and missa_atual.status_processamento == "concluido":
+            logger.info("Missa %s já concluída no banco — pulando persistência", iso)
+            return {"status": "ja_publicada", "motivo": "já concluída no banco", "data": iso}
 
     try:
         texto_limpo = limpar(extrair_texto_estruturado(pdf_path))
