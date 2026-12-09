@@ -1,0 +1,2 @@
+backend/tests/test_fonte_reserva.py::test_data_da_reserva_pdf_extrai_data_da_capa
+backend/tests/test_fonte_reserva.py::test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf
