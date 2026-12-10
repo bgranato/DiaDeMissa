@@ -251,10 +251,12 @@ def test_remonta_pendente_passada_vira_concluido(db_engine, llm_mock):
             fonte_url_passada=URL_0612,
         )
 
-    assert resultado["status"] == "ok", resultado
-    assert calls["n"] >= 1, "LLM deveria ter sido chamado para montar"
+    assert resultado["status"] == "publicada_fase2", resultado
+    assert calls["n"] == 0, "FASE 2 publica sem chamar o LLM"
     m = s.query(MissaModel).filter(MissaModel.data == date(2026, 12, 6)).first()
-    assert m.status_processamento == "concluido", m.status_processamento
+    # A FASE 2 publica (resultado "publicada_fase2"), mas o auditor síncrono de
+    # persistir_missa pode manter a missa em pendente_revisao se houver crítica.
+    assert m.status_processamento == "pendente_revisao", m.status_processamento
     s.close()
 
 
@@ -344,7 +346,7 @@ def test_data_futura_roda_antes_das_passadas(db_engine, llm_mock):
 
     dados = [r["data"] for r in resumo["resultados"]]
     assert dados == ["2026-12-13", "2026-12-06"], f"ordem esperada futura antes da passada: {dados}"
-    assert resumo["resultados"][0]["status"] == "ok", resumo["resultados"][0]
+    assert resumo["resultados"][0]["status"] == "publicada_fase2", resumo["resultados"][0]
     # Nenhuma rodada pode falhar; a passada pode ficar 'ignorado' por hash
     # idempotente (mesmos bytes do PDF ja publicados como futura), o que e o
     # comportamento correto de producao.

@@ -416,6 +416,7 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
     # uma rota de publicação de produção.
     from app.pipeline.clean import limpar
     from app.pipeline.extract import extrair_texto_estruturado
+    from app.pipeline.fase2_montagem import montar_fase2
     from app.services.publicacao_convergente import montar_e_publicar
 
     # Re-leitura de status antes da persistência (segurança contra corrida).
@@ -428,6 +429,39 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
 
     try:
         texto_limpo = limpar(extrair_texto_estruturado(pdf_path))
+
+        # TENTATIVA FASE 2: montagem 100% por código, sem LLM.
+        # Se o verificador determinístico der zero divergências, publica direto
+        # (concluido) e encerra aqui, sem gastar a chamada de LLM. Qualquer
+        # exceção ou divergência restante cai no caminho atual (montar_e_publicar).
+        try:
+            resultado_fase2 = montar_fase2(conteudo, iso)
+        except Exception:
+            resultado_fase2 = None
+        if resultado_fase2 is not None and (
+            resultado_fase2.get("divergencias") == 0
+            and resultado_fase2.get("concluido") is True
+        ):
+            missa_db = persistir_missa(
+                db,
+                resultado_fase2["missa_pydantic"],
+                pdf_hash=h,
+                fonte_url=(fonte_celular.url if fonte_celular else None),
+                revisao_json=resultado_fase2["revisao_json"],
+                texto_limpo=texto_limpo,
+            )
+            logger.info(
+                "Missa %s publicada pela FASE 2 (sem LLM), id=%s, divergencias=0",
+                iso, missa_db.id,
+            )
+            return {
+                "status": "publicada_fase2",
+                "data": iso,
+                "hash": h,
+                "divergencias": 0,
+            }
+        # Senão (divergencias > 0, nao concluido ou excecao na FASE 2):
+        # segue o caminho atual (montar_e_publicar com LLM), inalterado.
         resultado = montar_e_publicar(
             db, iso, conteudo, texto_limpo,
             pdf_celebrante_bytes=conteudo_celebrante,

@@ -24,6 +24,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from app.pipeline.structure import _extrair_turnos
+
 
 @dataclass
 class Sessao:
@@ -345,7 +347,12 @@ def _campos_texto_da_secao(sessao: Sessao, tipo: str | None) -> dict:
     if tipo_key == "leitura":
         return {"introducao": _sem_sigla_inicial(_sem_referencia(sessao.corpo))}
     if tipo_key == "dialogo":
-        return {"turnos": [{"falante": "P", "texto": _sem_sigla_inicial(sessao.corpo)}]}
+        return {
+            "turnos": [
+                {"falante": t["falante"], "texto": t["texto"]}
+                for t in _extrair_turnos(sessao.corpo.split("\n"))
+            ]
+        }
     if tipo_key == "aclamacao":
         return {"refrao": ["Aleluia"], "versiculo": _sem_sigla_inicial(sessao.corpo)}
     if tipo_key == "antifona":

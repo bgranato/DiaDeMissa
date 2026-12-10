@@ -650,6 +650,11 @@ def test_execucao_reserva_mesmo_hash_remontada_nao_ignorada(monkeypatch, tmp_pat
     monkeypatch.setattr(dp, "datas_disponiveis_ou_reserva", _datas_reserva)
     monkeypatch.setattr(pc, "montar_e_publicar", _montar)
     monkeypatch.setattr(dp.httpx, "Client", _Client)
+    # A FASE 2 (montagem por codigo, passo 3 da TAREFA 52) converges sobre
+    # este PDF sintético; desliga-a neste teste para exercitar o caminho de
+    # montar_e_publicar (orquestração da reserva) que e o alvo aqui.
+    monkeypatch.setattr("app.pipeline.fase2_montagem.montar_fase2",
+                        lambda *a, **k: None)
 
     ret = dp.executar_pipeline_diario()
 
@@ -885,6 +890,10 @@ def test_pipeline_diario_limite_duas_datas_futuras(monkeypatch, tmp_path):
     monkeypatch.setattr(dp, "baixar_fontes_oficiais", _baixar_fontes)
     monkeypatch.setattr(pc, "montar_e_publicar", _montar)
     monkeypatch.setattr(dp.httpx, "Client", _Client)
+    # Desliga a FASE 2 para exercitar o caminho de montar_e_publicar
+    # (orquestração da reserva / limite de duas datas), alvo deste teste.
+    monkeypatch.setattr("app.pipeline.fase2_montagem.montar_fase2",
+                        lambda *a, **k: None)
 
     ret = dp.executar_pipeline_diario()
 
@@ -999,6 +1008,10 @@ def test_processar_edicao_reserva_baixa_pdf_do_loreto_celular(monkeypatch, tmp_p
 
     monkeypatch.setattr(dp.httpx, "Client", _Client)
     monkeypatch.setattr(pc, "montar_e_publicar", _montar)
+    # Desliga a FASE 2 para exercitar o caminho de montar_e_publicar
+    # (fonte reserva: URL do Loreto Celular), alvo deste teste.
+    monkeypatch.setattr("app.pipeline.fase2_montagem.montar_fase2",
+                        lambda *a, **k: None)
 
     try:
         ret = dp._processar_edicao(
@@ -1211,6 +1224,10 @@ def test_caminho_real_pendente_revisao_mesmo_hash_remontado_concluido(
     monkeypatch.setattr(dp, "alertar_folheto_faltando", lambda: {"status": "alertado"})
     monkeypatch.setattr(pc, "montar_e_publicar", _montar)
     monkeypatch.setattr(dp.httpx, "Client", _resp_pdf(conteudo_pdf))
+    # Desliga a FASE 2 para exercitar o caminho de montar_e_publicar
+    # (remonta de pendente_revisao com mesmo hash), alvo deste teste.
+    monkeypatch.setattr("app.pipeline.fase2_montagem.montar_fase2",
+                        lambda *a, **k: None)
 
     ret = dp._processar_edicao(
         Session(),
