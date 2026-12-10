@@ -16,11 +16,12 @@ ENV_FILE="$(grep -E '^ENV_FILE=' "$CONF" | head -1 | cut -d= -f2- | tr -d '"')"
 [ -z "$ENV_FILE" ] && ENV_FILE="$APP_DIR/backend/.env"
 [ -n "$VPS_HOST" ] && [ -n "$APP_DIR" ] || { echo "ERRO: VPS_HOST ou APP_DIR vazio em $CONF."; exit 2; }
 
-# Valida a data com regex E com date -d (calendário real).
+# Valida a data com regex E com python3 datetime.strptime (calendário real).
+# date -d é GNU date (não existe no BSD date do macOS); usa-se python3 para ser multiplataforma.
 validar_data() {
     local d="$1"
     [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "ERRO: data inválida (formato AAAA-MM-DD): $d" >&2; exit 2; }
-    date -d "$d" >/dev/null 2>&1 || { echo "ERRO: data inválida no calendário: $d" >&2; exit 2; }
+    python3 -c "from datetime import datetime; datetime.strptime('$d', '%Y-%m-%d')" >/dev/null 2>&1 || { echo "ERRO: data inválida no calendário: $d" >&2; exit 2; }
 }
 
 acao="${1:-}"
