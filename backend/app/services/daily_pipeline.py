@@ -332,23 +332,33 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
             }
 
     if eh_passada:
-        # Candidata passada: baixar a fonte_pdf_url já gravada no banco.
-        if not fonte_url_passada:
-            logger.warning("Missa %s (pendente_revisao, passado): fonte_pdf_url vazia — pulando sem tentativa", iso)
-            return {"status": "pulado_sem_tentativa", "motivo": "fonte_pdf_url vazia", "data": iso}
-        try:
-            with httpx.Client(timeout=httpx.Timeout(TIMEOUT), follow_redirects=True, headers=HTTP_HEADERS) as client:
-                resposta = client.get(fonte_url_passada)
-                resposta.raise_for_status()
-                conteudo = resposta.content
-        except Exception as e:
-            logger.exception("Falha ao baixar PDF da fonte gravada (%s) para %s", fonte_url_passada, iso)
-            return {"status": "erro_download", "motivo": str(e), "data": iso}
-        _validar_pdf(conteudo, "Celular")
-        fonte_celular = FonteFolheto(data=data_alvo, tipo="celular", url=fonte_url_passada, titulo="")
-        fonte_celebrante = None
-        conteudo_celebrante = None
-        fonte_reserva = True
+        # Bytes locais fornecidos pelo chamador (--pdf de montar_data.py): monta a
+        # a partir do arquivo sem baixar a página oficial nem os PDFs remotos.
+        if conteudo_pdf is not None:
+            conteudo = conteudo_pdf
+            _validar_pdf(conteudo, "Celular")
+            fonte_celular = FonteFolheto(data=data_alvo, tipo="celular", url="", titulo="PDF local (--pdf)")
+            fonte_celebrante = None
+            conteudo_celebrante = None
+            fonte_reserva = True
+        else:
+            # Candidata passada: baixar a fonte_pdf_url já gravada no banco.
+            if not fonte_url_passada:
+                logger.warning("Missa %s (pendente_revisao, passado): fonte_pdf_url vazia — pulando sem tentativa", iso)
+                return {"status": "pulado_sem_tentativa", "motivo": "fonte_pdf_url vazia", "data": iso}
+            try:
+                with httpx.Client(timeout=httpx.Timeout(TIMEOUT), follow_redirects=True, headers=HTTP_HEADERS) as client:
+                    resposta = client.get(fonte_url_passada)
+                    resposta.raise_for_status()
+                    conteudo = resposta.content
+            except Exception as e:
+                logger.exception("Falha ao baixar PDF da fonte gravada (%s) para %s", fonte_url_passada, iso)
+                return {"status": "erro_download", "motivo": str(e), "data": iso}
+            _validar_pdf(conteudo, "Celular")
+            fonte_celular = FonteFolheto(data=data_alvo, tipo="celular", url=fonte_url_passada, titulo="")
+            fonte_celebrante = None
+            conteudo_celebrante = None
+            fonte_reserva = True
     elif conteudo_pdf is not None:
         # Bytes locais fornecidos pelo chamador (--pdf de montar_data.py): monta a
         # partir do arquivo sem baixar a página oficial nem os PDFs remotos.
