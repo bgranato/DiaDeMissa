@@ -468,11 +468,10 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
                 pdf_hash=h,
                 fonte_url=(fonte_celular.url if fonte_celular else None),
                 revisao_json=resultado_fase2["revisao_json"],
-                texto_limpo=texto_limpo,
             )
             logger.info(
-                "Missa %s publicada pela FASE 2 (sem LLM), id=%s, divergencias=0",
-                iso, missa_db.id,
+                "Missa %s gravada pela FASE 2 (sem LLM), id=%s, divergencias=0, "
+                "status=%s", iso, missa_db.id, missa_db.status_processamento,
             )
             return {
                 "status": "publicada_fase2",

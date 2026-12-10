@@ -254,9 +254,9 @@ def test_remonta_pendente_passada_vira_concluido(db_engine, llm_mock):
     assert resultado["status"] == "publicada_fase2", resultado
     assert calls["n"] == 0, "FASE 2 publica sem chamar o LLM"
     m = s.query(MissaModel).filter(MissaModel.data == date(2026, 12, 6)).first()
-    # A FASE 2 publica (resultado "publicada_fase2"), mas o auditor síncrono de
-    # persistir_missa pode manter a missa em pendente_revisao se houver crítica.
-    assert m.status_processamento == "pendente_revisao", m.status_processamento
+    # Sem texto_limpo na persistência da FASE 2, não há ancoragem de preces nem
+    # crítica do auditor síncrono: a missa fica concluido.
+    assert m.status_processamento == "concluido", m.status_processamento
     s.close()
 
 
