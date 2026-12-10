@@ -76,6 +76,27 @@ def _numero_folheto(sessao) -> int | None:
     return int(m.group(1)) if m else None
 
 
+_PRECE_NUMERADA = re.compile(r"\s+(?=\d+\.\s)")
+
+
+def _separar_preces(turnos: list[dict]) -> list[dict]:
+    """Oração dos Fiéis: cada intenção numerada ("1. Pelo Papa...") vira um
+    turno próprio (falante "L"). Sem isso, o pdf junta todas as intenções no
+    turno da resposta do povo e o auditor marca CRÍTICA
+    preces_amassadas_em_um_turno (o que deixava a missa em pendente_revisao)."""
+    saida: list[dict] = []
+    for t in turnos:
+        partes = [p.strip() for p in _PRECE_NUMERADA.split(t.get("texto") or "")
+                  if p.strip()]
+        if len(partes) <= 1:
+            saida.append(t)
+            continue
+        saida.append({"falante": t["falante"], "texto": partes[0]})
+        for p in partes[1:]:
+            saida.append({"falante": "L", "texto": p})
+    return saida
+
+
 def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
                 ordem: int, texto_limpo: str) -> dict:
     """Constrói o dict de um bloco com o trecho EXATO da secao (corpo_da_secao)."""
@@ -140,6 +161,8 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
         }
     if tipo == "dialogo":
         turnos = _extrair_turnos(corpo.split("\n"))
+        if secao_id == "preces":
+            turnos = _separar_preces(turnos)
         return {
             **base,
             "referencia": referencia,
@@ -157,6 +180,40 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
     # Fallback generico: apenas o texto da secao.
     return {**base, "referencia": referencia,
             "texto": _sem_sigla_inicial(corpo)}
+
+
+def _criticas_do_auditor(data: str, missa_pydantic) -> list:
+    """Roda auditar_missa (o auditor pós-persistência) em memória, sem banco,
+    e devolve só os achados de severidade CRÍTICA. Falha do auditor = 1 achado
+    (não publica)."""
+    from datetime import date as _date
+    from types import SimpleNamespace
+    from app.services.auditor_missa import auditar_missa
+    try:
+        blocos = []
+        for b in missa_pydantic.blocos:
+            d = b.model_dump()
+            blocos.append(SimpleNamespace(
+                ordem=b.ordem, titulo=b.titulo, tipo=d.get("tipo"),
+                referencia=d.get("referencia"), conteudo=None,
+                conteudo_formatado=None, conteudo_estruturado=d, visivel=True,
+            ))
+        missa_mem = SimpleNamespace(
+            id=None, data=_date.fromisoformat(data), blocos=blocos,
+            celebracao=missa_pydantic.titulo_celebracao,
+            categoria=missa_pydantic.categoria,
+            descricao=missa_pydantic.descricao,
+            observacoes=missa_pydantic.observacoes,
+            ano_liturgico=missa_pydantic.ano_liturgico,
+            status_processamento="concluido", revisao_json=None,
+            fonte_pdf_url=None, pdf_hash=None, creditos_cantos={},
+            palavra_do_dia=None,
+        )
+        rel = auditar_missa(missa_mem)
+        return [a for a in rel.achados if a.severidade == "CRÍTICA"]
+    except Exception as exc:  # auditor quebrou: não publica
+        return [SimpleNamespace(bloco_titulo="", regra="auditor_falhou",
+                                detalhe=str(exc)[:200])]
 
 
 def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
@@ -246,6 +303,12 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         # Qualquer falha do verificador impede a publicacao (concluido = False).
         suspeitas_lexico = []
         achados_cobertura = []
+
+    # Mesmo auditor que persistir_missa roda depois de gravar: se ele achar
+    # CRÍTICA, a missa iria para pendente_revisao. Conta aqui como divergência
+    # para a FASE 2 nunca anunciar "publicada" e gravar pendente.
+    criticas_auditor = _criticas_do_auditor(data, missa_pydantic)
+    achados_cobertura = list(achados_cobertura) + criticas_auditor
 
     divergencias = len(suspeitas_lexico) + len(achados_cobertura)
     concluido = divergencias == 0

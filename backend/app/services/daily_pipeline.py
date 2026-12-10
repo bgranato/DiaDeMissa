@@ -297,7 +297,8 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
 def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificador: bool,
                       fonte_reserva: bool = False,
                       fonte_reserva_fonte: FonteFolheto | None = None,
-                      fonte_url_passada: str | None = None) -> dict:
+                      fonte_url_passada: str | None = None,
+                      conteudo_pdf: bytes | None = None) -> dict:
     """Baixa, arquiva e monta uma edição. Uma falha aqui não zera as demais.
 
     Quando fonte_reserva=True (página oficial sem datas), usa a versão Celular
@@ -345,6 +346,15 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
             return {"status": "erro_download", "motivo": str(e), "data": iso}
         _validar_pdf(conteudo, "Celular")
         fonte_celular = FonteFolheto(data=data_alvo, tipo="celular", url=fonte_url_passada, titulo="")
+        fonte_celebrante = None
+        conteudo_celebrante = None
+        fonte_reserva = True
+    elif conteudo_pdf is not None:
+        # Bytes locais fornecidos pelo chamador (--pdf de montar_data.py): monta a
+        # partir do arquivo sem baixar a página oficial nem os PDFs remotos.
+        conteudo = conteudo_pdf
+        _validar_pdf(conteudo, "Celular")
+        fonte_celular = FonteFolheto(data=data_alvo, tipo="celular", url="", titulo="PDF local (--pdf)")
         fonte_celebrante = None
         conteudo_celebrante = None
         fonte_reserva = True

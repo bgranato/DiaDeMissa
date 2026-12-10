@@ -5,7 +5,7 @@ Não reescreve o pipeline: chama ``_processar_edicao``
 e guarda-costas (freio, ancoragem, ``persistir_missa``, trava de concorrência).
 
 Uso:
-    python backend/scripts/montar_data.py AAAA-MM-DD
+    python backend/scripts/montar_data.py AAAA-MM-DD [--pdf CAMINHO]
 """
 from __future__ import annotations
 
@@ -45,10 +45,21 @@ def _divergencias(revisao_json) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("Uso: montar_data.py AAAA-MM-DD", flush=True)
+    # argv[0] é o nome do programa. argv[1] é a data; opcionalmente "--pdf CAMINHO"
+    # (após a data) fornece um PDF local para montar em vez de baixar da página oficial.
+    pdf_caminho = None
+    resto = argv[1:]
+    if "--pdf" in resto:
+        idx = resto.index("--pdf")
+        if idx + 1 >= len(resto):
+            print("ERRO: --pdf requer um CAMINHO", flush=True)
+            return 2
+        pdf_caminho = resto[idx + 1]
+        resto = resto[:idx] + resto[idx + 2:]
+    if len(resto) != 1:
+        print("Uso: montar_data.py AAAA-MM-DD [--pdf CAMINHO]", flush=True)
         return 2
-    texto = argv[1]
+    texto = resto[0]
 
     # Valida formato AAAA-MM-DD (mesma regra do montar-agora.sh) e calendário real.
     import re
@@ -63,6 +74,14 @@ def main(argv: list[str]) -> int:
     if texto != data_alvo.isoformat():
         print("ERRO: data inválida (formato AAAA-MM-DD): %s" % texto, flush=True)
         return 2
+
+    conteudo_pdf = None
+    if pdf_caminho is not None:
+        try:
+            conteudo_pdf = Path(pdf_caminho).read_bytes()
+        except OSError as e:
+            print("ERRO: não foi possível ler o PDF %s (%s)" % (pdf_caminho, e), flush=True)
+            return 2
 
     # Trava compartilhada com a rodada automática (mesmo arquivo, flock não-bloqueante).
     lock_fp = None
@@ -97,7 +116,12 @@ def main(argv: list[str]) -> int:
                 if row is not None:
                     fonte_url_passada = row.fonte_pdf_url or None
 
-            html = download_mod.obter_pagina_folhetos()
+            # Com --pdf, monta a partir dos bytes locais e pule o download da página
+            # (obter_pagina_folhetos) — o ponto que levantava FonteFolhetoIndisponível.
+            if conteudo_pdf is not None:
+                html = ""
+            else:
+                html = download_mod.obter_pagina_folhetos()
             resultado = _processar_edicao(
                 db,
                 data_alvo,
@@ -107,6 +131,7 @@ def main(argv: list[str]) -> int:
                 fonte_reserva=False,
                 fonte_reserva_fonte=None,
                 fonte_url_passada=fonte_url_passada,
+                conteudo_pdf=conteudo_pdf,
             )
             # Re-leitura do status DENTRO/DEPOIS da mesma transação de gravação:
             # expira objetos do sessão e re-lê do banco, nunca confia em valor lido antes.

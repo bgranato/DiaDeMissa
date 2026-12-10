@@ -119,16 +119,31 @@ PY
     exit $?
 fi
 
-[ -n "$acao" ] || { echo "Uso: montar-agora.sh AAAA-MM-DD  |  montar-agora.sh --status AAAA-MM-DD"; exit 2; }
+[ -n "$acao" ] || { echo "Uso: montar-agora.sh AAAA-MM-DD [--pdf CAMINHO]  |  montar-agora.sh --status AAAA-MM-DD"; exit 2; }
 data="$acao"
 validar_data "$data"
 
-# Passe a data ao ssh com printf %q (sem set -x, sem imprimir deploy.env).
+# --pdf CAMINHO (opcional): repassa um PDF local ao montar_data.py na VPS,
+# pulando o download da página oficial.
+pdf_caminho=""
+if [ "${2:-}" = "--pdf" ]; then
+    pdf_caminho="${3:-}"
+    [ -n "$pdf_caminho" ] || { echo "ERRO: --pdf requer um CAMINHO" >&2; exit 2; }
+fi
+
+# Passe a data (e o PDF, quando informado) ao ssh com printf %q
+# (sem set -x, sem imprimir deploy.env).
 DATA_Q="$(printf '%q' "$data")"
+PDF_Q=""
+[ -n "$pdf_caminho" ] && PDF_Q="$(printf '%q' "$pdf_caminho")"
 LOCK="$APP_DIR/backend/data/scheduler.lock"
 LOG_DIR="$APP_DIR/backend/data/logs"
 LOG="$LOG_DIR/montar-$data.log"
 
 # Dispara montar_data.py em segundo plano na VPS (mesma trava do scheduler) e sai.
-ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$LOG_DIR' && setsid nohup bash -c 'cd $APP_DIR/backend && .venv/bin/python scripts/montar_data.py $DATA_Q' > '$LOG' 2>&1 &"
+if [ -n "$PDF_Q" ]; then
+    ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$LOG_DIR' && setsid nohup bash -c 'cd $APP_DIR/backend && .venv/bin/python scripts/montar_data.py $DATA_Q --pdf $PDF_Q' > '$LOG' 2>&1 &"
+else
+    ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$LOG_DIR' && setsid nohup bash -c 'cd $APP_DIR/backend && .venv/bin/python scripts/montar_data.py $DATA_Q' > '$LOG' 2>&1 &"
+fi
 echo "Montagem disparada em segundo plano: $LOG"
