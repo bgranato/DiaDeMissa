@@ -28,7 +28,9 @@ from app.pipeline.secao import (
     _sem_referencia,
     _sem_sigla_inicial,
 )
-from app.pipeline.structure import extrair_metadados, _extrair_turnos
+from app.pipeline.structure import (
+    extrair_metadados, _extrair_turnos, extrair_postura, remover_marcacao_postura,
+)
 from app.schema.missa import Creditos, Missa as MissaSchema
 from app.services.verificador_lexical import verificar_lexico
 from app.services.auditor_missa import conferir_cobertura_liturgica
@@ -46,22 +48,22 @@ ORDEM_RITO: list[tuple[str, str, str | None]] = [
     # completo da seção nos turnos (sem isso, a Glória saía da montagem e
     # disparava conteudo_essencial_ausente).
     ("hino_louvor", "dialogo", None),
-    ("coleta", "oracao", None),
+    ("coleta", "dialogo", None),
     ("primeira_leitura", "leitura", "primeira_leitura"),
     ("salmo", "salmo", None),
     ("segunda_leitura", "leitura", "segunda_leitura"),
     ("aclamacao", "aclamacao", None),
     ("evangelho", "leitura", "evangelho"),
-    ("creio", "oracao", None),
+    ("creio", "dialogo", None),
     ("preces", "dialogo", None),
     ("canto_ofertorio", "canto", None),
     ("convite_oracao", "dialogo", None),
-    ("sobre_ofertas", "oracao", None),
-    ("oracao_eucaristica", "oracao", None),
+    ("sobre_ofertas", "dialogo", None),
+    ("oracao_eucaristica", "dialogo", None),
     ("rito_comunhao", "dialogo", None),
     ("canto_comunhao", "canto", None),
-    ("depois_comunhao", "oracao", None),
-    ("vivencia", "dialogo", None),
+    ("depois_comunhao", "dialogo", None),
+    ("vivencia", "oracao", None),
     ("bencao_final", "dialogo", None),
     ("canto_final", "canto", None),
 ]
@@ -124,14 +126,92 @@ def _completar_refrao_estrofes(corpo, refrao, estrofes):
     return refrao, estrofes
 
 
+_POSTURA_LINHA = re.compile(
+    r"\s*\((?:De p[ée]|Sentados?|Ajoelhados?)\)", re.IGNORECASE)
+
+
+_EXPEDIENTE = re.compile(
+    r"APROVA[ÇC][ÃA]O ECLESI|EDITORA|LIVRARIA|CEP:|www\.|Tel\.:|PORTAL DA|"
+    r"^DO RIO DE JANEIRO$|Cantos selecionados|^Publica[çc][ãa]o d|"
+    r"IMAGEM GERADA|Vicariato", re.IGNORECASE)
+
+
+def remover_marcacao_postura_linhas(corpo: str) -> str:
+    """Tira "(De pé)", "(Sentados)" do corpo (a postura vai no campo próprio)
+    e as linhas de expediente do folheto (editora, CEP, site), que o layout
+    em colunas às vezes joga no meio do último canto."""
+    linhas = [_POSTURA_LINHA.sub("", l).rstrip() for l in corpo.split("\n")]
+    return "\n".join(l for l in linhas
+                     if l.strip() and not _EXPEDIENTE.search(l.strip())).strip()
+
+
+_NUM_VERSICULO = re.compile(
+    r"(?:(?<=\s)|(?<=^)|(?<=[:;]))(\d{1,3}[a-d]?)"
+    r"(?=[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç“\"‘«])")
+_CONCLUSAO = re.compile(
+    r"[–-]?\s*(Palavra do Senhor\.|Palavra da Salva[çc][ãa]o\.)\s*$")
+
+
+def _partes_da_leitura(corpo: str):
+    """Divide a leitura como nas missas publicadas: introdução ("Leitura do
+    Livro..." ou o diálogo do Evangelho), versículos numerados, conclusão
+    ("Palavra do Senhor.") e resposta ("Graças a Deus."). Tudo do PDF."""
+    corpo = re.sub(r"(?<=\s)=\s+", "", corpo)  # cruz "✠" extraída como "="
+    linhas = [l.strip() for l in corpo.split("\n") if l.strip()]
+    resposta = None
+    if linhas and re.match(r"^T\.\s", linhas[-1]):
+        resposta = re.sub(r"^T\.\s*", "", linhas.pop())
+    texto = " ".join(linhas)
+    conclusao = None
+    m = _CONCLUSAO.search(texto)
+    if m:
+        conclusao = m.group(1)
+        texto = texto[:m.start()].rstrip(" –-")
+    partes = _NUM_VERSICULO.split(texto)
+    intro_bruto = partes[0].strip()
+    versiculos = []
+    for i in range(1, len(partes) - 1, 2):
+        num, txt = partes[i], partes[i + 1].strip()
+        if not txt:
+            continue
+        versiculos.append({"numero": int(num) if num.isdigit() else num,
+                           "texto": txt})
+    # Introdução = linhas de abertura ("Leitura do...", P./T. do Evangelho);
+    # o que vier depois delas e antes do 1º número abre o 1º versículo
+    # ("Irmãos: 16Estai..." -> versículo 16 = "Irmãos: Estai...").
+    intro_linhas, sobra = [], []
+    for l in [x.strip() for x in corpo.split("\n") if x.strip()]:
+        if l in intro_bruto and not sobra and (
+                re.match(r"^(Leitura|Início|In[íi]cio|[PT]\.\s)", l)):
+            intro_linhas.append(l)
+        else:
+            break
+    intro = "\n".join(intro_linhas) or None
+    resto = intro_bruto
+    for l in intro_linhas:
+        resto = resto.replace(l, "", 1)
+    resto = re.sub(r"(?:^|\s)[PTL]\.\s*$", "", resto.strip()).strip()
+    resto = re.sub(r"^[PTL]\.\s*", "", resto).strip()
+    for v in versiculos:
+        v["texto"] = re.sub(r"\s+[PTL]\.$", "", v["texto"]).strip()
+    if versiculos and resto:
+        versiculos[0]["texto"] = resto + " " + versiculos[0]["texto"]
+    elif not versiculos:
+        intro = intro_bruto or None
+    if intro is None and not versiculos:
+        intro = _sem_sigla_inicial(corpo) or None
+    return intro, versiculos, conclusao, resposta
+
+
 def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
-                ordem: int, texto_limpo: str) -> dict:
+                ordem: int, texto_limpo: str, nome_secao: str | None = None) -> dict:
     """Constrói o dict de um bloco com o trecho EXATO da secao (corpo_da_secao)."""
     corpo = corpo_da_secao(texto_limpo, secao_id) or ""
     # Folhetos de outras dioceses (ex.: São Paulo) trazem a linha de créditos
     # do canto "(L.: autor | M.: autor)" ou "(L. e M.: autor)". Não é texto
     # litúrgico: sai do corpo (senão vira "sigla de falante" no schema).
     corpo = _CREDITO_CANTO.sub("", corpo).strip()
+    corpo = remover_marcacao_postura_linhas(corpo)
     titulo = sessao.titulo or secao_id
     # Tolerância a truncamento do pdfplumber: o cabeçalho pode vir cortado no
     # fonte (ex. "5. Primeira Leitu" em vez de "Primeira Leitura"). Se o título
@@ -139,6 +219,14 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
     # palavra, que está garantida no cabeçalho do folheto. Isso evita o
     # falso-positivo `titulo_fora_do_folheto` do auditor.
     _titulo_chave = re.sub(r"\s+", " ", (titulo or "").strip().lower())
+    _pdf0 = re.sub(r"\s*\(.*$", "", (getattr(sessao, "titulo_pdf", "") or "")).strip()
+    if _pdf0 and len(_pdf0) >= 4 and not _titulo_chave.startswith(_pdf0.lower()) \
+            and re.sub(r"\s+", " ", _pdf0.lower()) in \
+            re.sub(r"\s+", " ", texto_limpo.lower()):
+        # Título como impresso no folheto (igual às missas publicadas:
+        # "Oração dos fiéis", "Bênção Final e Despedida", "Oração Eucarística II").
+        titulo = _pdf0 if not _pdf0.isupper() else _pdf0[:1] + _pdf0[1:].lower()
+        _titulo_chave = ""  # já resolvido
     if (
         _titulo_chave
         and len(_titulo_chave) >= 5
@@ -160,22 +248,24 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
         "tipo": tipo,
         "titulo": titulo,
         "numero_folheto": _numero_folheto(sessao),
-        "secao": secao_id,
-        "postura": None,
+        "secao": nome_secao,
+        "postura": extrair_postura((sessao.texto or "").split("\n")),
         "subtitulo": None,
     }
     # Referencia bíblica vem sempre do PDF (regex), nunca do modelo.
     referencia = extrair_referencia_secao(texto_limpo, secao_id) or ""
 
     if tipo == "leitura":
+        intro, versiculos, conclusao, resposta = _partes_da_leitura(
+            _sem_referencia(corpo))
         return {
             **base,
             "categoria": categoria,
             "referencia": referencia,
-            "introducao": _sem_sigla_inicial(_sem_referencia(corpo)),
-            "versiculos": [],
-            "conclusao": None,
-            "resposta": None,
+            "introducao": intro,
+            "versiculos": versiculos,
+            "conclusao": conclusao,
+            "resposta": resposta,
         }
     if tipo == "salmo":
         refrao, estrofes = _parse_refrao_estrofes(corpo)
@@ -210,6 +300,18 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
                        for t in turnos],
         }
     if tipo == "canto":
+        # Aviso da paróquia impresso depois do último canto ("CONFISSÕES",
+        # "ORAÇÃO DO DIZIMISTA"): linha toda em maiúsculas encerra o canto.
+        _ls = corpo.split("\n")
+        for _i, _l in enumerate(_ls):
+            _t = _l.strip()
+            if _i > 0 and 4 <= len(_t) <= 40 and _t.isupper() and \
+                    not _t.startswith("REFR"):
+                corpo = "\n".join(_ls[:_i]).strip()
+                break
+        _topo = "\n".join((sessao.texto or "").split("\n")[:2])
+        if not referencia or referencia not in _topo:
+            referencia = None  # referência perdida no meio do canto não é dele
         refrao, estrofes = _parse_refrao_estrofes(corpo)
         refrao, estrofes = _completar_refrao_estrofes(corpo, refrao, estrofes)
         return {
@@ -357,6 +459,32 @@ def _titulo_completo(texto_limpo: str, titulo: str | None) -> str | None:
     return titulo
 
 
+def _texto_antifona_mariana(corpo: str) -> str | None:
+    """Só o texto da antífona: para na 1ª linha curta de outro assunto
+    (propaganda/campanha que o folheto imprime logo depois)."""
+    saida = []
+    for l in [x.strip() for x in corpo.split("\n") if x.strip()]:
+        if saida and len(l) <= 60 and l[:1].isupper() and \
+                not saida[-1].rstrip().endswith(("/", ",", ";")):
+            break
+        saida.append(re.sub(r"^\d+\.\s*", "", l))
+    txt = " ".join(saida).strip()
+    return txt or None
+
+
+def _texto_leituras_semana(corpo: str) -> str | None:
+    """Linhas de "14/2ª-FEIRA: ... ; Sl ...; Mt ..." até o fim delas."""
+    saida = []
+    for l in [x.strip() for x in corpo.split("\n") if x.strip()]:
+        if not saida and not re.match(r"^\d{1,2}/", l):
+            continue
+        if saida and not re.search(r"\d", l):
+            break
+        saida.append(l)
+    txt = " ".join(saida).strip()
+    return txt or None
+
+
 def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     """Monta uma missa 100% por código, sem LLM.
 
@@ -397,6 +525,9 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     except OSError:
         pass
     texto_limpo = limpar(texto_bruto)
+    # Ênclise quebrada na linha com hífen repetido: "saciar-" + "-nos",
+    # "Alegrai-" + "-vos" -> "saciar-nos", "Alegrai-vos".
+    texto_limpo = re.sub(r"(\w)-[ \t]*\n[ \t]*-(\w)", r"\1-\2", texto_limpo)
 
     # 2. Secoes do folheto
     secoes = dividir_em_secoes(texto_limpo)
@@ -417,19 +548,87 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         if _titulo:
             meta["titulo_celebracao"] = _titulo
 
-    # 4. Blocos na ordem fixa do rito, so os que existem no PDF.
+    # 4. Blocos NA ORDEM DO PDF, com a mesma estrutura das missas publicadas
+    #    pelo LLM (gabarito: tmp-publicadas-producao/2026-11-29.json):
+    #    divisores "secao" (Ritos Iniciais, Liturgia da Palavra, Liturgia
+    #    Eucarística, Ritos Finais) com a frase do Leitor em `descricao`;
+    #    cada bloco com `secao` = nome do divisor, `numero_folheto` e `postura`;
+    #    antífonas, Homilia e "Momento de silêncio" como blocos; Antífona
+    #    Mariana e Leituras da Semana como apêndices.
+    tipos = {sid: (tp, cat) for sid, tp, cat in ORDEM_RITO}
+    tipos["homilia"] = ("oracao", None)
+    tipos["momento_silencio"] = ("oracao", None)
     blocos: list[dict] = []
     ordem = 0
-    for secao_id, tipo, categoria in ORDEM_RITO:
-        sessao = secao_por_id.get(secao_id)
-        if sessao is None:
-            continue  # secao não existe neste folheto (ex.: 2ª Leitura em dia de semana)
-        if not _CREDITO_CANTO.sub("", sessao.corpo or "").strip() and \
-                tipo not in ("canto",):
+    divisor_atual: str | None = None
+    vistos: set[str] = set()
+    for sessao in secoes:
+        sid = sessao.secao
+        if sid in vistos and not sid.startswith("divisor_"):
+            continue  # cabeçalho repetido (masthead em 2 colunas)
+        vistos.add(sid)
+        corpo_limpo = remover_marcacao_postura_linhas(
+            _CREDITO_CANTO.sub("", sessao.corpo or "")).strip()
+        if sid.startswith("divisor_"):
+            divisor_atual = sessao.titulo
+            primeira = corpo_limpo.split("\n", 1)[0].strip() if corpo_limpo else ""
+            desc = re.sub(r"^(?:L|Anim)\.\s*", "", primeira) if re.match(
+                r"^(?:L|Anim)\.\s", primeira) else None
+            ordem += 1
+            blocos.append({"tipo": "secao", "ordem": ordem,
+                           "titulo": sessao.titulo, "descricao": desc,
+                           "postura": None})
+            continue
+        if sid in ("antifona_entrada", "antifona_comunhao"):
+            ref = extrair_referencia_secao(texto_limpo, sid)
+            txt = " ".join(l for l in _sem_referencia(corpo_limpo).split("\n")
+                           if l.strip()).strip()
+            if not txt:
+                continue
+            ordem += 1
+            blocos.append({"tipo": "antifona", "ordem": ordem,
+                           "numero_folheto": None, "secao": divisor_atual,
+                           "titulo": sessao.titulo, "postura": None,
+                           "subtitulo": None, "referencia": ref,
+                           "texto": _sem_sigla_inicial(txt)})
+            continue
+        if sid == "antifona_mariana":
+            txt = _texto_antifona_mariana(corpo_limpo)
+            if txt:
+                ordem += 1
+                blocos.append({"tipo": "oracao", "ordem": ordem,
+                               "numero_folheto": None, "secao": "apendice",
+                               "titulo": "Antífona Mariana", "postura": None,
+                               "subtitulo": None, "texto": txt,
+                               "resposta": None, "referencia": None})
+            continue
+        if sid == "leituras_semana":
+            txt = _texto_leituras_semana(corpo_limpo)
+            if txt:
+                ordem += 1
+                blocos.append({"tipo": "oracao", "ordem": ordem,
+                               "numero_folheto": None, "secao": "apendice",
+                               "titulo": "Leituras da Semana", "postura": None,
+                               "subtitulo": None, "texto": txt,
+                               "resposta": None, "referencia": None})
+            continue
+        if sid == "momento_silencio":
+            ordem += 1
+            blocos.append({"tipo": "oracao", "ordem": ordem,
+                           "numero_folheto": None, "secao": divisor_atual,
+                           "titulo": sessao.titulo, "postura": None,
+                           "subtitulo": None,
+                           "texto": sessao.titulo + ".",
+                           "resposta": None, "referencia": None})
+            continue
+        if sid not in tipos:
+            continue
+        tipo, categoria = tipos[sid]
+        if not corpo_limpo and tipo != "canto":
             continue  # cabeçalho sem texto no PDF (ex.: "16. RITO DA COMUNHÃO")
         ordem += 1
-        blocos.append(_bloco_dict(sessao, secao_id, tipo, categoria, ordem,
-                                  texto_limpo))
+        blocos.append(_bloco_dict(sessao, sid, tipo, categoria, ordem,
+                                  texto_limpo, nome_secao=divisor_atual))
 
     # 5. Montagem Pydantic validada.
     missa_pydantic = MissaSchema(

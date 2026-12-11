@@ -92,6 +92,12 @@ _DIVISORES_EXATOS: list[tuple[str, str, str]] = [
     ("antifona da comunhao", "antifona_comunhao", "Antífona da Comunhão"),
     ("antífona mariana", "antifona_mariana", "Antífona Mariana"),
     ("antifona mariana", "antifona_mariana", "Antífona Mariana"),
+    ("momento de silêncio para oração pessoal.", "momento_silencio",
+     "Momento de silêncio para oração pessoal"),
+    ("momento de silêncio para oração pessoal", "momento_silencio",
+     "Momento de silêncio para oração pessoal"),
+    ("leitura da semana", "leituras_semana", "Leituras da Semana"),
+    ("leituras da semana", "leituras_semana", "Leituras da Semana"),
 ]
 
 _CABEÇALHOS = _CABEÇALHOS_NUMERADOS + _DIVISORES_EXATOS

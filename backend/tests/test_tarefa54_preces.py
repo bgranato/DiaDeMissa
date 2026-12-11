@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import date as _date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,6 +25,7 @@ if str(TEST_BACKEND) not in sys.path:
     sys.path.insert(0, str(TEST_BACKEND))
 
 from app.pipeline.fase2_montagem import montar_fase2  # noqa: E402
+from app.services.auditor_missa import auditar_missa, SEV_CRITICA  # noqa: E402
 
 PDF_13_12 = (
     TEST_BACKEND / "tests" / "fixtures" / "folhetos" / "13-12-2026-celular.pdf"
@@ -33,13 +36,20 @@ MARCADOR_NUMERADO = re.compile(r"\d+\.")
 
 
 def _turnos_preces(missa) -> list:
-    """Devolve os turnos da seção 'preces' (Oração dos Fiéis), tipo dialogo."""
+    """Devolve os turnos da Oração dos Fiéis (bloco tipo dialogo).
+
+    Na estrutura do gabarito 29/11, secao é o nome do divisor litúrgico
+    (ex.: "Liturgia da Palavra"), não mais um id simplificado como "preces".
+    Por isso o bloco é localizado por tipo + título.
+    """
     for bloco in missa.blocos:
         if getattr(bloco, "tipo", None) == "dialogo" and getattr(
-            bloco, "secao", None
-        ) == "preces":
+            bloco, "titulo", None
+        ) == "Oração dos Fiéis":
             return list(bloco.turnos)
-    raise AssertionError("seção 'preces' (tipo dialogo) não encontrada na montagem")
+    raise AssertionError(
+        'bloco "Oração dos Fiéis" (tipo dialogo) não encontrado na montagem'
+    )
 
 
 def test_preces_numeradas_em_turnos_separados_13_12():
@@ -66,4 +76,69 @@ def test_preces_numeradas_em_turnos_separados_13_12():
     assert not com_multiplas_numeracoes, (
         "turnos com 2+ 'N.' (preces amassadas num mesmo turno): "
         f"{com_multiplas_numeracoes}"
+    )
+
+
+def _missa_em_memoria(missa_pydantic, data: str) -> SimpleNamespace:
+    """Reconstroi um objeto Missa em memoria (sem banco) a partir da montagem
+    pydantic, espelhando _criticas_do_auditor em fase2_montagem.py:185-212.
+    Cada bloco expoe conteudo_estruturado (dict do model_dump) para que o
+    auditor nao precise de conteudo_estruturado persistido no banco.
+    """
+    blocos = []
+    for b in missa_pydantic.blocos:
+        d = b.model_dump()
+        blocos.append(
+            SimpleNamespace(
+                ordem=b.ordem,
+                titulo=b.titulo,
+                tipo=d.get("tipo"),
+                referencia=d.get("referencia"),
+                conteudo=None,
+                conteudo_formatado=None,
+                conteudo_estruturado=d,
+                visivel=True,
+            )
+        )
+    return SimpleNamespace(
+        id=None,
+        data=_date.fromisoformat(data),
+        blocos=blocos,
+        celebracao=missa_pydantic.titulo_celebracao,
+        categoria=missa_pydantic.categoria,
+        descricao=missa_pydantic.descricao,
+        observacoes=missa_pydantic.observacoes,
+        ano_liturgico=missa_pydantic.ano_liturgico,
+        status_processamento="concluido",
+        revisao_json=None,
+        fonte_pdf_url=None,
+        pdf_hash=None,
+        creditos_cantos={},
+        palavra_do_dia=None,
+    )
+
+
+def test_auditor_sem_ancoragem_zero_critica_13_12():
+    """FASE 2 do PDF 13/12, auditada SEM ancoragem, deve ter 0 CRÍTICA.
+
+    texto_fonte="" (falsy, nao None) faz auditar_missa pular o cross-check de
+    âncoras/cobertura contra o folheto-fonte (_carregar_texto_fonte), rodando
+    apenas as checagens internas aos blocos (preces nao separadas, artefatos,
+    tamanho minimo, etc.).
+    """
+    pdf_bytes = PDF_13_12.read_bytes()
+    assert PDF_13_12.exists(), f"fixture não encontrado: {PDF_13_12}"
+
+    resultado = montar_fase2(pdf_bytes, "2026-12-13")
+    assert resultado["concluido"] is True
+    assert resultado["divergencias"] == 0
+
+    missa_mem = _missa_em_memoria(resultado["missa_pydantic"], "2026-12-13")
+
+    rel = auditar_missa(missa_mem, texto_fonte="")
+
+    criticas = [a for a in rel.achados if a.severidade == SEV_CRITICA]
+    assert len(criticas) == 0, (
+        f"CRÍTICAs encontradas sem ancoragem: "
+        f"{[(a.regra, a.detalhe) for a in criticas]}"
     )
