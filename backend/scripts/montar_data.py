@@ -126,7 +126,10 @@ def main(argv: list[str]) -> int:
                 db,
                 data_alvo,
                 html,
-                forcar=False,
+                # "Montar agora" é pedido explícito: SEMPRE remonta, mesmo com o
+                # mesmo PDF (hash) já publicado. Sem isso, correções na montagem
+                # (resumo, estrutura) nunca chegavam às missas já no ar.
+                forcar=True,
                 verificador=False,
                 fonte_reserva=False,
                 fonte_reserva_fonte=None,
