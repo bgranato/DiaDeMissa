@@ -35,6 +35,7 @@ class Sessao:
     corpo: str          # corpo da seção sem a linha do cabeçalho (sem bordas)
     inicio: int         # índice da linha inicial (inclusive)
     fim: int            # índice da linha final (exclusive)
+    titulo_pdf: str = ""  # título como impresso no PDF (cabeçalho completo)
 
 
 # Cabeçalhos de blocos NUMERADOS: (regex do título, id da seção, título canônico).
@@ -44,6 +45,17 @@ class Sessao:
 # ("Primeira Leitura" -> "Primeira Leitu").
 _CABEÇALHOS_NUMERADOS: list[tuple[str, str, str]] = [
     (r"salmo\s+responsorial", "salmo", "Salmo Responsorial"),
+    # Layout da Arquidiocese de São Paulo (06/12/2026): "6. SALMO",
+    # "1. CANTO DE ABERTURA", "8. ACLAMAÇÃO", "13. APRESENTAÇÃO DAS (oferendas)",
+    # "14. ORAÇÃO SOBRE AS (oferendas)", "18. ORAÇÃO APÓS A (comunhão)",
+    # "10. HOMILIA" (sem corpo; só fecha o Evangelho).
+    (r"salmo\b", "salmo", "Salmo Responsorial"),
+    (r"canto\s+de\s+abertura", "canto_entrada", "Canto de Entrada"),
+    (r"aclamação\s*$|aclamacao\s*$", "aclamacao", "Aclamação ao Evangelho"),
+    (r"apresentação\s+das|apresentacao\s+das", "canto_ofertorio", "Canto das Ofertas"),
+    (r"oração\s+sobre\s+as|oracao\s+sobre\s+as", "sobre_ofertas", "Sobre as Oferendas"),
+    (r"oração\s+após\s+a|oracao\s+apos\s+a", "depois_comunhao", "Depois da Comunhão"),
+    (r"homilia\s*$", "homilia", "Homilia"),
     (r"canto\s+de\s+entrada", "canto_entrada", "Canto de Entrada"),
     (r"saudação|saudacao", "saudacao", "Saudação"),
     (r"ato\s+penitencial", "ato_penitencial", "Ato Penitencial"),
@@ -85,6 +97,8 @@ _DIVISORES_EXATOS: list[tuple[str, str, str]] = [
 _CABEÇALHOS = _CABEÇALHOS_NUMERADOS + _DIVISORES_EXATOS
 
 _LINHA_NUMERADA = re.compile(r"^(\d+)\.\s+(.+)$")
+_CONECTOR_FINAL = re.compile(r"\b(?:das|dos|da|do|de|as|os|a|o)\s*$", re.IGNORECASE)
+_LINHA_MAIUSCULA = re.compile(r"^[A-ZÁÉÍÓÚÂÊÔÃÕÇ ]{3,30}$")
 
 
 def _classificar(linha: str) -> str | None:
@@ -100,7 +114,8 @@ def _classificar(linha: str) -> str | None:
                 return secao
         return None
     # Linha não numerada: só vale se for, sozinha, um divisor/antífona exato.
-    baixo = linha.strip().lower()
+    # Aceita prefixo romano ("II. Antífona da Entrada", layout de São Paulo).
+    baixo = re.sub(r"^[ivx]+\.\s+", "", linha.strip().lower())
     for exato, secao, _canon in _DIVISORES_EXATOS:
         if baixo == exato:
             return secao
@@ -124,13 +139,22 @@ def dividir_em_secoes(texto_limpo: str) -> list[Sessao]:
     for idx, (inicio, secao) in enumerate(limites):
         fim = limites[idx + 1][0] if idx + 1 < len(limites) else len(linhas)
         trecho = "\n".join(linhas[inicio:fim])
-        corpo = "\n".join(linhas[inicio + 1:fim]).strip()
         m = _LINHA_NUMERADA.match(linhas[inicio].strip())
         titulo_exib = m.group(2) if m else linhas[inicio].strip()
+        inicio_corpo = inicio + 1
+        # Cabeçalho quebrado em 2 linhas (layout de São Paulo):
+        # "13. APRESENTAÇÃO DAS" + "OFERENDAS". A 2ª linha é parte do título,
+        # não do corpo.
+        if (m and inicio_corpo < fim
+                and _CONECTOR_FINAL.search(titulo_exib)
+                and _LINHA_MAIUSCULA.match(linhas[inicio_corpo].strip())):
+            titulo_exib = titulo_exib.strip() + " " + linhas[inicio_corpo].strip()
+            inicio_corpo += 1
+        corpo = "\n".join(linhas[inicio_corpo:fim]).strip()
         canon = next((c for _r, _s, c in _CABEÇALHOS if _s == secao), titulo_exib)
         secoes.append(
             Sessao(secao=secao, titulo=canon, texto=trecho, corpo=corpo,
-                   inicio=inicio, fim=fim)
+                   inicio=inicio, fim=fim, titulo_pdf=titulo_exib.strip())
         )
     return secoes
 
@@ -196,7 +220,7 @@ _REFERENCIA_INICIO_RE = re.compile(
     r"(?:Cf\.\s*)?(?:Gn|Ex|Lv|Nm|Dt|Jos|Jz|Rt|1Sm|2Sm|1Rs|2Rs|1Cr|2Cr|Esd|Ne|"
     r"Tb|Jd|Est|1Mc|2Mc|J[oó]|Sl|Prov|Ecl|Ct|Sab|Eclo|Is|Jr|Lm|Ez|Dn|Os|Jl|"
     r"Am|Ob|Jn|Mq|Na|Hc|Sof|Ag|Zc|Ml|Mt|Mc|Lc|Jo|At|Rm|1Cor|2Cor|Gl|Ef|Fl|Cl|"
-    r"1Ts|2Ts|1Tm|2Tm|Tt|Fm|Hb|Tg|1Pe|2Pe|1Jo|2Jo|3Jo|Jd|Ap)\s+\d",
+    r"1Ts|2Ts|1Tm|2Tm|Tt|Fm|Hb|Tg|1Pe|2Pe|1Pd|2Pd|1Jo|2Jo|3Jo|Jd|Ap)\s+\d",
     re.IGNORECASE,
 )
 
@@ -224,6 +248,8 @@ def extrair_referencia_secao(texto_limpo: str, secao: str) -> str | None:
         t = _desencaixa_referencia(tok).strip()
         if not t:
             continue
+        if re.match(r"(?:L\.\s*e\s*M\.|L\.|M\.)\s*:", t):
+            continue  # crédito de canto "(L.: ... | M.: ...)", não referência
         if _REFERENCIA_INICIO_RE.search(t):
             return t
     return None

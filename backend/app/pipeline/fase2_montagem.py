@@ -97,10 +97,41 @@ def _separar_preces(turnos: list[dict]) -> list[dict]:
     return saida
 
 
+_CREDITO_CANTO = re.compile(
+    r"\(\s*(?:L\.\s*e\s*M\.|L\.|M\.)\s*:[^)]*\)\s*\n?")
+
+
+_NUM_SALMO = re.compile(r"^\d+\s*\(\d+\)$")  # "84(85)": número do salmo
+
+
+def _completar_refrao_estrofes(corpo, refrao, estrofes):
+    """Layout de São Paulo: o refrão do salmo/canto vem ANTES da estrofe "1."
+    sem a palavra "REFRÃO:", e há cantos sem estrofes numeradas. Sem isto o
+    refrão some e o canto sai vazio. Só completa o que veio vazio."""
+    linhas = [l.strip() for l in corpo.split("\n") if l.strip()]
+    if not refrao:
+        antes = []
+        for l in linhas:
+            if re.match(r"^\d+\.\s+", l):
+                break
+            if _NUM_SALMO.match(l) or re.match(r"^\(.*\)$", l):
+                continue  # número do salmo ou rubrica "(Sentados)"
+            antes.append(l)
+        if antes and estrofes:
+            refrao = [" ".join(antes)]
+    if not refrao and not estrofes and linhas:
+        estrofes = [[" ".join(l for l in linhas if not _NUM_SALMO.match(l))]]
+    return refrao, estrofes
+
+
 def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
                 ordem: int, texto_limpo: str) -> dict:
     """Constrói o dict de um bloco com o trecho EXATO da secao (corpo_da_secao)."""
     corpo = corpo_da_secao(texto_limpo, secao_id) or ""
+    # Folhetos de outras dioceses (ex.: São Paulo) trazem a linha de créditos
+    # do canto "(L.: autor | M.: autor)" ou "(L. e M.: autor)". Não é texto
+    # litúrgico: sai do corpo (senão vira "sigla de falante" no schema).
+    corpo = _CREDITO_CANTO.sub("", corpo).strip()
     titulo = sessao.titulo or secao_id
     # Tolerância a truncamento do pdfplumber: o cabeçalho pode vir cortado no
     # fonte (ex. "5. Primeira Leitu" em vez de "Primeira Leitura"). Se o título
@@ -113,8 +144,16 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
         and len(_titulo_chave) >= 5
         and _titulo_chave not in re.sub(r"\s+", " ", texto_limpo.lower())
     ):
+        _pdf = (getattr(sessao, "titulo_pdf", "") or "").strip()
+        _pdf = re.sub(r"\s*\(.*$", "", _pdf).strip()  # tira "(Advento | MR...)"
         _primeira = (titulo.split()[0] if titulo.split() else "")
-        if _primeira and len(re.sub(r"\s+", " ", _primeira.strip().lower())) >= 5:
+        if _pdf and len(_pdf) >= 5 and re.sub(r"\s+", " ", _pdf.lower()) in \
+                re.sub(r"\s+", " ", texto_limpo.lower()) and \
+                not _titulo_chave.startswith(_pdf.lower()):  # truncado: "Primeira Leitu"
+            # Título como impresso no PDF (ex.: "CANTO DE ABERTURA"), só com a
+            # 1ª letra maiúscula: "Canto de abertura".
+            titulo = _pdf[:1].upper() + _pdf[1:].lower()
+        elif _primeira and len(re.sub(r"\s+", " ", _primeira.strip().lower())) >= 5:
             titulo = _primeira
     base = {
         "ordem": ordem,
@@ -140,6 +179,7 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
         }
     if tipo == "salmo":
         refrao, estrofes = _parse_refrao_estrofes(corpo)
+        refrao, estrofes = _completar_refrao_estrofes(corpo, refrao, estrofes)
         return {
             **base,
             "referencia": referencia,
@@ -171,6 +211,7 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
         }
     if tipo == "canto":
         refrao, estrofes = _parse_refrao_estrofes(corpo)
+        refrao, estrofes = _completar_refrao_estrofes(corpo, refrao, estrofes)
         return {
             **base,
             "referencia": referencia,
@@ -214,6 +255,106 @@ def _criticas_do_auditor(data: str, missa_pydantic) -> list:
     except Exception as exc:  # auditor quebrou: não publica
         return [SimpleNamespace(bloco_titulo="", regra="auditor_falhou",
                                 detalhe=str(exc)[:200])]
+
+
+def _calendario_por_data(data: str) -> tuple[str, str | None]:
+    """(ano litúrgico A/B/C, título se for domingo do Advento) pela data.
+    O ano litúrgico começa no 1º Domingo do Advento; Advento 2025 = Ano A."""
+    from datetime import date as _d, timedelta as _td
+    dia = _d.fromisoformat(data)
+
+    def _advento1(ano: int):
+        natal = _d(ano, 12, 25)
+        quarto = natal - _td(days=((natal.weekday() + 1) % 7) or 7)
+        return quarto - _td(days=21)
+
+    inicio = dia.year if dia >= _advento1(dia.year) else dia.year - 1
+    ano = "ABC"[(inicio - 2025) % 3]
+    a1 = _advento1(dia.year)
+    titulo = None
+    if dia.weekday() == 6 and a1 <= dia < _d(dia.year, 12, 25):
+        n = (dia - a1).days // 7 + 1
+        titulo = f"{n}º Domingo do Advento"
+    return ano, titulo
+
+
+def _descricao_do_pdf(texto_limpo: str, blocos: list[dict]) -> str | None:
+    """Resumo da missa exibido na home (antes escrito pelo LLM). Por código:
+    1) Arqrio: parágrafo de apresentação entre a capa e "Ritos Iniciais"
+       ("Neste terceiro domingo do Advento ... iniciemos esta celebração.");
+    2) outros folhetos: fala do animador na Saudação ("(ou Anim.) Irmãos...").
+    O texto é sempre o do PDF."""
+    linhas = [l.strip() for l in texto_limpo.split("\n")]
+    fim = next((i for i, l in enumerate(linhas)
+                if l.lower() in ("ritos iniciais",)), min(len(linhas), 40))
+    pula = re.compile(r"^(Produção|Folheto|Vicariato|Versão|Ano [ABC]\b|-$)", re.I)
+    partes: list[str] = []
+    for l in linhas[:fim]:
+        if not partes:
+            if len(l) >= 80 and not pula.match(l) and ":" not in l[:40]:
+                partes.append(l)
+            continue
+        if not l or pula.match(l) or ":" in l[:40] or re.match(r"^\d+\.\s", l):
+            break
+        partes.append(l)
+    if partes:
+        txt = partes[0]
+        for l in partes[1:]:
+            if txt.endswith("-") and l.startswith("-"):
+                txt = txt + l[1:]          # "Alegrai-" + "-vos" -> "Alegrai-vos"
+            else:
+                txt = txt + " " + l
+        return txt.strip()
+    for b in blocos:
+        if b.get("secao") == "saudacao":
+            for t in b.get("turnos") or []:
+                m = re.match(r"^\(ou Anim\.\)\s*(.+)$", t.get("texto") or "", re.S)
+                if m and len(m.group(1)) >= 80:
+                    return m.group(1).strip()
+    return None
+
+
+def _palavra_do_dia(blocos: list[dict]) -> dict | None:
+    """Palavra do dia da home = versículo da Aclamação ao Evangelho, com a
+    referência impressa no PDF. Por código, sem LLM."""
+    for b in blocos:
+        if b.get("tipo") != "aclamacao":
+            continue
+        uteis = []
+        for l in (b.get("versiculo") or "").split("\n"):
+            l = l.strip()
+            if not l or l.startswith("(") or "aleluia" in l.lower() \
+                    or l.upper().startswith("REFR"):
+                continue
+            uteis.append(re.sub(r"^[LPT]\.\s*", "", l))
+        texto = " ".join(uteis).strip()
+        ref = (b.get("referencia") or "").strip()
+        if texto and ref:
+            return {"texto": texto, "referencia": ref}
+    return None
+
+
+def _titulo_completo(texto_limpo: str, titulo: str | None) -> str | None:
+    """Título da capa quebrado em linhas ("Imaculada Conceição da
+    Bem-Aventurada" + "Virgem Maria"): junta as linhas curtas seguintes até
+    "Solenidade"/"Festa"/"Memória"/"Ano ..."."""
+    if not titulo or titulo == "Missa do Dia":
+        return titulo
+    linhas = [l.strip() for l in texto_limpo.split("\n")]
+    for i, l in enumerate(linhas[:60]):
+        if l == titulo.strip():
+            j = i + 1
+            extra = []
+            while j < len(linhas) and 0 < len(linhas[j]) <= 40 and \
+                    linhas[j][:1].isupper() and not re.match(
+                    r"^(Solenidade|Festa|Mem[oó]ria|Ano [ABC]\b|Ritos|Entrada|"
+                    r"Neste|Na |No |\d)", linhas[j]):
+                extra.append(linhas[j])
+                j += 1
+            if extra:
+                return titulo.strip() + " " + " ".join(extra)
+            return titulo
+    return titulo
 
 
 def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
@@ -266,6 +407,15 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     ano_liturgico = meta.get("ano_liturgico") or "A"
     if ano_liturgico not in ("A", "B", "C"):
         ano_liturgico = "A"
+    meta["titulo_celebracao"] = _titulo_completo(
+        texto_limpo, meta.get("titulo_celebracao"))
+    if (meta.get("titulo_celebracao") or "Missa do Dia") == "Missa do Dia":
+        # Folheto sem cabeçalho legível (ex.: São Paulo, título em imagem):
+        # ano litúrgico e domingo do Advento saem do CALENDÁRIO, por código.
+        _ano, _titulo = _calendario_por_data(data)
+        ano_liturgico = _ano
+        if _titulo:
+            meta["titulo_celebracao"] = _titulo
 
     # 4. Blocos na ordem fixa do rito, so os que existem no PDF.
     blocos: list[dict] = []
@@ -274,6 +424,9 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         sessao = secao_por_id.get(secao_id)
         if sessao is None:
             continue  # secao não existe neste folheto (ex.: 2ª Leitura em dia de semana)
+        if not _CREDITO_CANTO.sub("", sessao.corpo or "").strip() and \
+                tipo not in ("canto",):
+            continue  # cabeçalho sem texto no PDF (ex.: "16. RITO DA COMUNHÃO")
         ordem += 1
         blocos.append(_bloco_dict(sessao, secao_id, tipo, categoria, ordem,
                                   texto_limpo))
@@ -285,6 +438,8 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         titulo_celebracao=meta.get("titulo_celebracao") or "Missa do Dia",
         categoria=meta.get("categoria") or "Missa",
         observacoes=meta.get("observacoes"),
+        descricao=_descricao_do_pdf(texto_limpo, blocos),
+        palavra_do_dia=_palavra_do_dia(blocos),
         creditos_cantos=Creditos(),
         blocos=blocos,
     )
