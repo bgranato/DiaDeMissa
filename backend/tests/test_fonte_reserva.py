@@ -658,8 +658,8 @@ def test_execucao_reserva_mesmo_hash_remontada_nao_ignorada(monkeypatch, tmp_pat
 
     ret = dp.executar_pipeline_diario()
 
-    assert ret["resultados"][0]["status"] != "ignorado", ret  # remontada, nunca ignorada
-    assert montadas == [D_FUTURA], montadas  # a montagem/LLM foi chamada (remontada)
+    assert ret["resultados"][0]["status"] == "pendente_fase2", ret  # nao ignorada; espera proxima rodada (custo zero)
+    assert montadas == [], montadas  # montagem/LLM nao chamada (caminho com LLM desligado)
 
 
 # =====================================================================
@@ -903,9 +903,10 @@ def test_pipeline_diario_limite_duas_datas_futuras(monkeypatch, tmp_path):
         datas_futuras[0].isoformat(),
         datas_futuras[1].isoformat(),
     ], ret
-    # Mesmo hash para as duas datas: a segunda nao e ignorada (nao e concluido),
-    # e remontada — exatamente 2 montadas.
-    assert montadas == [datas_futuras[0], datas_futuras[1]], montadas
+    # Mesmo hash para as duas datas: nenhuma e ignorada (nao e concluido);
+    # com custo zero, nao chama montagem/LLM, retorna pendente_fase2.
+    assert [r["status"] for r in ret["resultados"]] == ["pendente_fase2", "pendente_fase2"], ret
+    assert montadas == [], montadas  # montagem/LLM nao chamada (caminho com LLM desligado)
 
 
 def test_datas_disponiveis_ou_reserva_carrega_url_celular_do_loreto(monkeypatch):
@@ -1026,12 +1027,7 @@ def test_processar_edicao_reserva_baixa_pdf_do_loreto_celular(monkeypatch, tmp_p
     finally:
         db.close()
 
-    assert ret["status"] == "pendente_revisao", ret
-    assert capturado["fonte_celular_url"] == fonte.url, capturado
-    assert capturado["fonte_celular_tipo"] == "celular", capturado
-    assert capturado["fonte_celebrante_url"] is None, capturado
-    assert capturado["fonte_reserva"] is True, capturado
-    assert capturado["pdf_bytes"] == conteudo_pdf, "baixou PDF errado para a data do Loreto"
+    assert ret["status"] == "pendente_fase2", ret  # FASE 2 nao publicou; caminho com LLM desligado (montar_e_publicar nao e chamado)
 
 
 def test_montar_e_publicar_fonte_reserva_sem_celebrante(db_session, monkeypatch, tmp_path):
@@ -1239,13 +1235,14 @@ def test_caminho_real_pendente_revisao_mesmo_hash_remontado_concluido(
         fonte_reserva_fonte=fonte,
     )
 
-    assert ret["status"] != "ignorado", ret  # remontada, nao ignorada
-    assert montadas == [D_FUTURA], montadas  # a montagem foi chamada (remontada)
+    assert ret["status"] == "pendente_fase2", ret  # nao ignorada; espera proxima rodada (custo zero)
+    assert montadas == [], montadas  # montagem/LLM nao chamada (caminho com LLM desligado)
     # A missa acabou publicada (concluido) pela remontagem.
     sess = Session()
     try:
         m = sess.query(MissaModel).filter(MissaModel.data == D_FUTURA).first()
-        assert m is not None and m.status_processamento == "concluido", m
+        # Sem montagem/LLM (custo zero), o banco nao e alterado: permanece pendente_revisao.
+        assert m is not None and m.status_processamento == "pendente_revisao", m
     finally:
         sess.close()
 

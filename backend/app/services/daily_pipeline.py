@@ -459,6 +459,9 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
         try:
             resultado_fase2 = montar_fase2(conteudo, iso)
         except Exception:
+            # Antes a exceção sumia em silêncio (29/08 ficou pendente sem
+            # motivo no log). Agora o motivo vai para o log.
+            logger.exception("FASE 2 falhou com exceção para %s", iso)
             resultado_fase2 = None
         if resultado_fase2 is not None and (
             resultado_fase2.get("divergencias") == 0
@@ -481,8 +484,28 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
                 "hash": h,
                 "divergencias": 0,
             }
-        # Senão (divergencias > 0, nao concluido ou excecao na FASE 2):
-        # segue o caminho atual (montar_e_publicar com LLM), inalterado.
+        # Senão (divergencias > 0, nao concluido ou excecao na FASE 2).
+        if resultado_fase2 is not None:
+            logger.warning(
+                "FASE 2 não publicou %s: divergencias=%s concluido=%s restantes=%s",
+                iso, resultado_fase2.get("divergencias"),
+                resultado_fase2.get("concluido"),
+                str(((resultado_fase2.get("revisao_json") or {})
+                     .get("conferencia") or {})
+                    .get("divergencias_restantes"))[:800],
+            )
+        # CUSTO ZERO (regra do Bruno, 07/12 e 14/12): o caminho antigo com LLM
+        # gerava gasto (alertas de US$ 5/semana) e um e-mail de falha por
+        # tentativa. Fica DESLIGADO por padrão: sem FASE 2, a data espera a
+        # próxima rodada (o aviso "folheto sem missa" já sai 1x por dia).
+        # Religar só com DIADEMISSA_LLM_FALLBACK=1 no ambiente.
+        if os.getenv("DIADEMISSA_LLM_FALLBACK", "0") != "1":
+            return {
+                "status": "pendente_fase2",
+                "motivo": "FASE 2 não publicou; caminho com LLM desligado (custo zero)",
+                "data": iso,
+                "hash": h,
+            }
         resultado = montar_e_publicar(
             db, iso, conteudo, texto_limpo,
             pdf_celebrante_bytes=conteudo_celebrante,
