@@ -145,9 +145,13 @@ def remover_marcacao_postura_linhas(corpo: str) -> str:
                      if l.strip() and not _EXPEDIENTE.search(l.strip())).strip()
 
 
+# Número de versículo colado ao texto. A letra de meio-versículo ("16b",
+# "10ab", "6a A mulher") só conta se depois vier MAIÚSCULA, aspas ou espaço;
+# senão a letra é da palavra ("21convencido", "11assim", "13aguardando").
 _NUM_VERSICULO = re.compile(
-    r"(?:(?<=\s)|(?<=^)|(?<=[:;]))(\d{1,3}[a-d]?)"
-    r"(?=[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç“\"‘«])")
+    r"(?:(?<=\s)|(?<=^)|(?<=[:;]))"
+    r"(\d{1,3}(?:[a-d]{1,2}(?=[\sA-ZÁÉÍÓÚÂÊÔÃÕÇ“\"‘«])|"
+    r"(?=[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç“\"‘«])))")
 _CONCLUSAO = re.compile(
     r"[–-]?\s*(Palavra do Senhor\.|Palavra da Salva[çc][ãa]o\.)\s*$")
 
@@ -454,7 +458,9 @@ def _titulo_completo(texto_limpo: str, titulo: str | None) -> str | None:
                     linhas[j][:1].isupper() and not re.match(
                     r"^(Solenidade|Festa|Mem[oó]ria|Ano [ABC]\b|Ritos|Entrada|"
                     r"Neste|Na |No |\d)", linhas[j]):
-                extra.append(linhas[j])
+                # folheto em 2 colunas repete cada linha da capa
+                if linhas[j] != titulo.strip() and linhas[j] not in extra:
+                    extra.append(linhas[j])
                 j += 1
             if extra:
                 return titulo.strip() + " " + " ".join(extra)
