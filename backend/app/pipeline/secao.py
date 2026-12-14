@@ -56,6 +56,10 @@ _CABEÇALHOS_NUMERADOS: list[tuple[str, str, str]] = [
     (r"oração\s+sobre\s+as|oracao\s+sobre\s+as", "sobre_ofertas", "Sobre as Oferendas"),
     (r"oração\s+após\s+a|oracao\s+apos\s+a", "depois_comunhao", "Depois da Comunhão"),
     (r"homilia\s*$", "homilia", "Homilia"),
+    # Missas especiais (ex.: Peregrinação a Aparecida, 29/08/2026)
+    (r"sobre\s+as\s+oferendas", "sobre_ofertas", "Sobre as Oferendas"),
+    (r"ato\s+de\s+(?:entrega|consagra)", "ato_entrega", "Ato de Entrega"),
+    (r"ora[çc][ãa]o\s+do\s+jubileu", "oracao_jubileu", "Oração do Jubileu"),
     (r"canto\s+de\s+entrada", "canto_entrada", "Canto de Entrada"),
     (r"saudação|saudacao", "saudacao", "Saudação"),
     (r"ato\s+penitencial", "ato_penitencial", "Ato Penitencial"),

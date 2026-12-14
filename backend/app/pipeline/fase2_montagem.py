@@ -435,10 +435,16 @@ def _palavra_do_dia(blocos: list[dict]) -> dict | None:
             if not l or l.startswith("(") or "aleluia" in l.lower() \
                     or l.upper().startswith("REFR"):
                 continue
+            mnum = re.match(r"^(\d+)\.\s*", l)
+            if mnum:
+                if mnum.group(1) != "1" or uteis:
+                    break  # versículo cantado em estrofes: só a 1ª
+                l = l[mnum.end():]
             uteis.append(re.sub(r"^[LPT]\.\s*", "", l))
         texto = " ".join(uteis).strip()
         ref = (b.get("referencia") or "").strip()
-        if texto and ref:
+        if texto:
+            # Alguns folhetos (ex.: 16/08) não imprimem a referência do versículo.
             return {"texto": texto, "referencia": ref}
     return None
 
@@ -492,6 +498,66 @@ def _texto_leituras_semana(corpo: str) -> str | None:
         saida.append(l)
     txt = " ".join(saida).strip()
     return txt or None
+
+
+def _creditos_do_pdf(texto_limpo: str):
+    """Créditos dos cantos impressos na capa ("Entrada e Comunhão: D. Carlos
+    Alberto Navarro...; Canto Final: ..."), como nas missas publicadas
+    (`creditos_cantos`). Rótulo sem campo próprio (ex.: "Consagração") vai
+    junto do último campo preenchido, para nada do folheto se perder."""
+    linhas = [l.strip() for l in texto_limpo.split("\n")]
+    fim = next((i for i, l in enumerate(linhas) if l.lower() == "ritos iniciais"),
+               min(len(linhas), 60))
+    ini = None
+    for i, l in enumerate(linhas[:fim]):
+        if re.match(r"^(?:Missa:\s*)?(?:Entrada|Cantos?)\b[^:]{0,40}:", l):
+            ini = i
+            break
+    if ini is None:
+        return Creditos()
+    bruto = " ".join(linhas[ini:fim]).strip()
+    bruto = re.sub(r"^Missa:\s*", "", bruto)
+    campos: dict[str, str] = {}
+    ultimo = None
+    for seg in [x.strip() for x in bruto.split(";") if x.strip()]:
+        m = re.match(r"^([^:]{1,60}):\s*(.+)$", seg)
+        if not m:
+            if ultimo:
+                campos[ultimo] += "; " + seg
+            continue
+        rotulo, nomes = m.group(1).lower(), m.group(2).strip()
+        alvo = [c for c, k in (("entrada", "entrada"), ("ofertas", "oferta"),
+                               ("comunhao", "comunh"), ("final", "final"))
+                if k in rotulo]
+        if not alvo:
+            if ultimo:
+                campos[ultimo] += f"; {m.group(1)}: {nomes}"
+            else:
+                campos["entrada"] = f"{m.group(1)}: {nomes}"
+                ultimo = "entrada"
+            continue
+        for c in alvo:
+            campos[c] = nomes
+        ultimo = alvo[-1]
+    return Creditos(**campos)
+
+
+def _titulo_da_capa(texto_limpo: str) -> str | None:
+    """Missa especial sem cabeçalho padrão (ex.: 29/08/2026, "126ª Peregrinação
+    Arquidiocesana ao Santuário Nacional de Nossa Senhora da Conceição
+    Aparecida"): linhas logo depois de "Ano X – <data>" até o lema ou o texto."""
+    linhas = [l.strip() for l in texto_limpo.split("\n")]
+    for i, l in enumerate(linhas[:40]):
+        if re.match(r"^Ano [ABC]\s*[–-]", l):
+            partes = []
+            for x in linhas[i + 1:i + 8]:
+                if not x or len(x) > 70 or re.match(r"^(Ano [ABC]|Com |Na |No |A |O )", x):
+                    break
+                if x not in partes:
+                    partes.append(x)
+            t = " ".join(partes).strip()
+            return t or None
+    return None
 
 
 def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
@@ -556,6 +622,10 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         ano_liturgico = _ano
         if _titulo:
             meta["titulo_celebracao"] = _titulo
+        else:
+            _capa = _titulo_da_capa(texto_limpo)
+            if _capa:
+                meta["titulo_celebracao"] = _capa
 
     # 4. Blocos NA ORDEM DO PDF, com a mesma estrutura das missas publicadas
     #    pelo LLM (gabarito: tmp-publicadas-producao/2026-11-29.json):
@@ -566,6 +636,8 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     #    Mariana e Leituras da Semana como apêndices.
     tipos = {sid: (tp, cat) for sid, tp, cat in ORDEM_RITO}
     tipos["homilia"] = ("oracao", None)
+    tipos["ato_entrega"] = ("oracao", None)
+    tipos["oracao_jubileu"] = ("oracao", None)
     tipos["momento_silencio"] = ("oracao", None)
     blocos: list[dict] = []
     ordem = 0
@@ -658,7 +730,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         observacoes=meta.get("observacoes"),
         descricao=_descricao_do_pdf(texto_limpo, blocos),
         palavra_do_dia=_palavra_do_dia(blocos),
-        creditos_cantos=Creditos(),
+        creditos_cantos=_creditos_do_pdf(texto_limpo),
         blocos=blocos,
     )
 
