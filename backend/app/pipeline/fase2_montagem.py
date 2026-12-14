@@ -408,7 +408,10 @@ def _descricao_do_pdf(texto_limpo: str, blocos: list[dict]) -> str | None:
                 txt = txt + " " + l
         return txt.strip()
     for b in blocos:
-        if b.get("secao") == "saudacao":
+        # `secao` agora é o nome do divisor ("Ritos Iniciais"); procura a fala
+        # do animador em qualquer diálogo dos Ritos Iniciais.
+        if b.get("tipo") == "dialogo" and b.get("secao") in (
+                "Ritos Iniciais", "saudacao", None):
             for t in b.get("turnos") or []:
                 m = re.match(r"^\(ou Anim\.\)\s*(.+)$", t.get("texto") or "", re.S)
                 if m and len(m.group(1)) >= 80:
@@ -569,6 +572,16 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         vistos.add(sid)
         corpo_limpo = remover_marcacao_postura_linhas(
             _CREDITO_CANTO.sub("", sessao.corpo or "")).strip()
+        if (sid in ("canto_ofertorio", "sobre_ofertas", "oracao_eucaristica")
+                and not any(x.secao == "divisor_eucaristia" for x in secoes)
+                and divisor_atual != "Liturgia Eucarística"):
+            # Folheto sem o divisor (ex.: São Paulo): a seção existe no rito,
+            # só o título não foi impresso. Abre a seção sem frase do leitor.
+            divisor_atual = "Liturgia Eucarística"
+            ordem += 1
+            blocos.append({"tipo": "secao", "ordem": ordem,
+                           "titulo": divisor_atual, "descricao": None,
+                           "postura": None})
         if sid.startswith("divisor_"):
             divisor_atual = sessao.titulo
             primeira = corpo_limpo.split("\n", 1)[0].strip() if corpo_limpo else ""
