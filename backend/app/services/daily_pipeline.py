@@ -441,7 +441,9 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
 
     # Re-leitura de status antes da persistência (segurança contra corrida).
     # Aborta se a missa já foi concluída por outra execução.
-    if eh_passada:
+    # forcar=True ("montar agora", pedido explícito) remonta mesmo concluída:
+    # é o único jeito de uma correção da montagem chegar a uma missa já no ar.
+    if eh_passada and not forcar:
         missa_atual = db.query(MissaModel).filter(MissaModel.data == data_alvo).first()
         if missa_atual is not None and missa_atual.status_processamento == "concluido":
             logger.info("Missa %s já concluída no banco — pulando persistência", iso)
