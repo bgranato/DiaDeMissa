@@ -329,7 +329,7 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
             "texto": _sem_sigla_inicial(corpo)}
 
 
-def _criticas_do_auditor(data: str, missa_pydantic) -> list:
+def _criticas_do_auditor(data: str, missa_pydantic, texto_fonte: str | None = None) -> list:
     """Roda auditar_missa (o auditor pós-persistência) em memória, sem banco,
     e devolve só os achados de severidade CRÍTICA. Falha do auditor = 1 achado
     (não publica)."""
@@ -353,10 +353,14 @@ def _criticas_do_auditor(data: str, missa_pydantic) -> list:
             observacoes=missa_pydantic.observacoes,
             ano_liturgico=missa_pydantic.ano_liturgico,
             status_processamento="concluido", revisao_json=None,
-            fonte_pdf_url=None, pdf_hash=None, creditos_cantos={},
+            fonte_pdf_url=None, pdf_hash=None,
+            creditos_cantos=(missa_pydantic.creditos_cantos.model_dump()
+                             if missa_pydantic.creditos_cantos else {}),
             palavra_do_dia=None,
         )
-        rel = auditar_missa(missa_mem)
+        # Mesmo texto-fonte que a VPS usa: sem ele, o teste local pulava a
+        # cobertura e a VPS reprovava (29/08: créditos não contados).
+        rel = auditar_missa(missa_mem, texto_fonte=texto_fonte)
         return [a for a in rel.achados if a.severidade == "CRÍTICA"]
     except Exception as exc:  # auditor quebrou: não publica
         return [SimpleNamespace(bloco_titulo="", regra="auditor_falhou",
@@ -462,7 +466,7 @@ def _titulo_completo(texto_limpo: str, titulo: str | None) -> str | None:
             extra = []
             while j < len(linhas) and 0 < len(linhas[j]) <= 40 and \
                     linhas[j][:1].isupper() and not re.match(
-                    r"^(Solenidade|Festa|Mem[oó]ria|Ano [ABC]\b|Ritos|Entrada|"
+                    r"^(Solenidade|Festa|Mem[oó]ria|Ano\b|Ritos|Entrada|"
                     r"Neste|Na |No |\d)", linhas[j]):
                 # folheto em 2 colunas repete cada linha da capa
                 if linhas[j] != titulo.strip() and linhas[j] not in extra:
@@ -752,7 +756,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     # Mesmo auditor que persistir_missa roda depois de gravar: se ele achar
     # CRÍTICA, a missa iria para pendente_revisao. Conta aqui como divergência
     # para a FASE 2 nunca anunciar "publicada" e gravar pendente.
-    criticas_auditor = _criticas_do_auditor(data, missa_pydantic)
+    criticas_auditor = _criticas_do_auditor(data, missa_pydantic, texto_limpo)
     achados_cobertura = list(achados_cobertura) + criticas_auditor
 
     divergencias = len(suspeitas_lexico) + len(achados_cobertura)
