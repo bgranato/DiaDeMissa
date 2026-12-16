@@ -421,6 +421,13 @@ def _palavra_do_dia(blocos: list[dict]) -> dict | None:
         uteis = []
         for l in (b.get("versiculo") or "").split("\n"):
             l = l.strip()
+            # Versículo com o "Aleluia" cantado no fim da mesma linha
+            # (04/10: "... um fruto que dure. ... Amém! Aleluia, Aleluia!"):
+            # tira os aleluias do fim e aproveita o versículo.
+            sem_aleluia = re.sub(r"(\s*Aleluia[\s,!.]*)+$", "", l,
+                                 flags=re.I).strip()
+            if sem_aleluia != l:
+                l = re.sub(r"\s*Am[ée]m[.!]?$", "", sem_aleluia).strip()
             if not l or l.startswith("(") or "aleluia" in l.lower() \
                     or l.upper().startswith("REFR"):
                 continue
@@ -713,6 +720,9 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
             _capa = _titulo_da_capa(texto_limpo) or _titulo_em_maiusculas(texto_limpo)
             if _capa:
                 meta["titulo_celebracao"] = _capa
+        # Título vindo do calendário ou da capa também passa pela limpeza
+        # (01/11: "Todos os Santos Solenidade – Ano Jubilar Arquidiocesano").
+        meta["titulo_celebracao"] = _limpar_titulo(meta.get("titulo_celebracao"))
 
     # 4. Blocos NA ORDEM DO PDF, com a mesma estrutura das missas publicadas
     #    pelo LLM (gabarito: tmp-publicadas-producao/2026-11-29.json):

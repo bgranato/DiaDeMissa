@@ -44,8 +44,10 @@ MIN_PDFS = 30
 
 def _eh_pdf_real(caminho: Path) -> bool:
     try:
+        # Folhetos do Rio vêm com espaços/quebras de linha antes de "%PDF"
+        # (o leitor de PDF aceita). Procura a assinatura no começo do arquivo.
         with caminho.open("rb") as f:
-            return f.read(len(PDF_MAGIC)) == PDF_MAGIC
+            return PDF_MAGIC in f.read(1024)
     except OSError:
         return False
 
