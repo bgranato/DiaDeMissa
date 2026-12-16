@@ -575,6 +575,37 @@ def _titulo_da_capa(texto_limpo: str) -> str | None:
     return None
 
 
+def _capa_para_o_inicio(texto: str) -> str:
+    """Em alguns PDFs (ex.: 24/05/2026) o bloco da capa ("Ano A – nº 35 – 24
+    de maio de 2026", título, lema, parágrafo de apresentação e créditos dos
+    cantos) é extraído NO MEIO da Primeira Leitura. Sem mover, a leitura
+    recebia texto da capa e a missa saía sem resumo. Move o bloco para o
+    início, antes de "Ritos Iniciais"."""
+    linhas = texto.split("\n")
+    try:
+        ritos = next(i for i, l in enumerate(linhas)
+                     if l.strip().lower() == "ritos iniciais")
+    except StopIteration:
+        return texto
+    ini = next((i for i, l in enumerate(linhas)
+                if i > ritos and re.match(r"^Ano [ABC]\s*[–-]\s*n", l.strip())),
+               None)
+    if ini is None:
+        return texto
+    fim = None
+    for k in range(ini + 1, min(len(linhas), ini + 25)):
+        if re.match(r"^(?:Missa:\s*)?(?:Entrada|Cantos?)\b[^:]{0,40}:", linhas[k].strip()):
+            fim = k
+            while fim + 1 < len(linhas) and not linhas[fim].rstrip().endswith("."):
+                fim += 1
+            break
+    if fim is None:
+        return texto
+    bloco = linhas[ini:fim + 1]
+    resto = linhas[:ini] + linhas[fim + 1:]
+    return "\n".join(bloco + resto)
+
+
 def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     """Monta uma missa 100% por código, sem LLM.
 
@@ -618,6 +649,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     # Ênclise quebrada na linha com hífen repetido: "saciar-" + "-nos",
     # "Alegrai-" + "-vos" -> "saciar-nos", "Alegrai-vos".
     texto_limpo = re.sub(r"(\w)-[ \t]*\n[ \t]*-(\w)", r"\1-\2", texto_limpo)
+    texto_limpo = _capa_para_o_inicio(texto_limpo)
 
     # 2. Secoes do folheto
     secoes = dividir_em_secoes(texto_limpo)
