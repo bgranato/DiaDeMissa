@@ -1,0 +1,155 @@
+"""Montagem FASE 2 + persistência para TODOS os PDFs de folheto.
+
+Um caso de teste por PDF real em backend/tests/fixtures/folhetos-arquivo/
+e backend/tests/fixtures/folhetos/. Para cada PDF:
+  r = montar_fase2(pdf_bytes, data)
+  persistir_missa(db, missa_pydantic, revisao_json=r["revisao_json"],
+                  texto_limpo=r["texto_limpo"]) em SQLite em memoria
+
+Exige:
+  - status gravado concluido
+  - r["divergencias"] == 0
+  - descricao nao vazia
+  - palavra_do_dia com texto
+  - pelo menos 4 blocos tipo == "secao"
+  - titulo sem "Ano Jubilar"
+
+Se o total de PDFs reais for menor que 30, o teste FALHA.
+
+Nao chama LLM. Nao altera codigo de producao.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import Base
+from app.models.missa import Missa as MissaModel, BlocoLiturgico
+from app.pipeline.fase2_montagem import montar_fase2
+from app.services.persist_missa import persistir_missa
+
+BACKEND = Path(__file__).resolve().parents[1]  # .../DiaDeMissa/backend
+FIXTURES_ARQUIVO = BACKEND / "tests" / "fixtures" / "folhetos-arquivo"
+FIXTURES = BACKEND / "tests" / "fixtures" / "folhetos"
+
+PDF_MAGIC = b"%PDF"
+DATA_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})|(\d{2})-(\d{2})-(\d{4})")
+MIN_PDFS = 30
+
+
+def _eh_pdf_real(caminho: Path) -> bool:
+    try:
+        with caminho.open("rb") as f:
+            return f.read(len(PDF_MAGIC)) == PDF_MAGIC
+    except OSError:
+        return False
+
+
+def _data_do_nome(nome: str) -> str | None:
+    m = DATA_RE.search(nome)
+    if not m:
+        return None
+    if m.group(1):
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"  # AAAA-MM-DD
+    return f"{m.group(6)}-{m.group(5)}-{m.group(4)}"  # DD-MM-YYYY
+
+
+def _lista_pdfs_reais():
+    pdfs = []
+    for pasta in (FIXTURES_ARQUIVO, FIXTURES):
+        if not pasta.is_dir():
+            continue
+        for caminho in sorted(pasta.glob("*.pdf")):
+            if _eh_pdf_real(caminho):
+                data = _data_do_nome(caminho.name)
+                pdfs.append((caminho.name, caminho, data))
+    return pdfs
+
+
+_PDFS = _lista_pdfs_reais()
+
+
+@pytest.fixture
+def db():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[MissaModel.__table__, BlocoLiturgico.__table__],
+    )
+    Session = sessionmaker(bind=engine)
+    s = Session()
+    try:
+        yield s
+    finally:
+        s.close()
+
+
+def test_total_pdf_minimo():
+    """Folhetos insuficientes (< 30) => falha intencional da suíte."""
+    assert len(_PDFS) >= MIN_PDFS, (
+        f"apenas {len(_PDFS)} PDFs reais encontrados (minimo: {MIN_PDFS})"
+    )
+
+
+@pytest.mark.parametrize(
+    "nome,caminho,data",
+    _PDFS,
+    ids=[f"{i:03d}-{n}" for i, (n, _, _) in enumerate(_PDFS)],
+)
+def test_um_folheto(db, nome, caminho, data):
+    """Cada folheto real monta, persiste e publica como concluido."""
+    assert data is not None, (
+        f"{nome}: nao foi possivel extrair a data do nome do arquivo"
+    )
+
+    pdf_bytes = caminho.read_bytes()
+    r = montar_fase2(pdf_bytes, data)
+
+    missa_pydantic = r["missa_pydantic"]
+
+    # r["divergencias"] == 0
+    assert r["divergencias"] == 0, (
+        f"{nome}: divergencias={r['divergencias']} (esperado 0)"
+    )
+
+    # descricao nao vazia
+    assert missa_pydantic.descricao, f"{nome}: descricao vazia"
+
+    # palavra_do_dia com texto
+    palavra = missa_pydantic.palavra_do_dia
+    assert palavra is not None and palavra.texto, f"{nome}: palavra_do_dia vazia"
+
+    # pelo menos 4 blocos tipo == "secao"
+    secoes = [b for b in missa_pydantic.blocos if b.tipo == "secao"]
+    assert len(secoes) >= 4, (
+        f"{nome}: apenas {len(secoes)} blocos tipo='secao'"
+    )
+
+    # titulo sem "Ano Jubilar"
+    titulo = missa_pydantic.titulo_celebracao
+    assert "Ano Jubilar" not in titulo, (
+        f"{nome}: titulo contem 'Ano Jubilar': {titulo}"
+    )
+
+    # persistir_missa em SQLite em memoria
+    missa = persistir_missa(
+        db,
+        missa_pydantic,
+        revisao_json=r["revisao_json"],
+        texto_limpo=r["texto_limpo"],
+    )
+
+    # status gravado concluido
+    assert missa.status_processamento == "concluido", (
+        f"{nome}: status_processamento={missa.status_processamento} "
+        "(esperado 'concluido')"
+    )

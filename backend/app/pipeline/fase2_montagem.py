@@ -27,6 +27,7 @@ from app.pipeline.secao import (
     _parse_refrao_estrofes,
     _sem_referencia,
     _sem_sigla_inicial,
+    _separar_preces,
 )
 from app.pipeline.structure import (
     extrair_metadados, _extrair_turnos, extrair_postura, remover_marcacao_postura,
@@ -76,27 +77,6 @@ def _numero_folheto(sessao) -> int | None:
     primeira_linha = (sessao.texto or "").split("\n", 1)[0].strip()
     m = _LINHA_NUMERADA.match(primeira_linha)
     return int(m.group(1)) if m else None
-
-
-_PRECE_NUMERADA = re.compile(r"\s+(?=\d+\.\s)")
-
-
-def _separar_preces(turnos: list[dict]) -> list[dict]:
-    """Oração dos Fiéis: cada intenção numerada ("1. Pelo Papa...") vira um
-    turno próprio (falante "L"). Sem isso, o pdf junta todas as intenções no
-    turno da resposta do povo e o auditor marca CRÍTICA
-    preces_amassadas_em_um_turno (o que deixava a missa em pendente_revisao)."""
-    saida: list[dict] = []
-    for t in turnos:
-        partes = [p.strip() for p in _PRECE_NUMERADA.split(t.get("texto") or "")
-                  if p.strip()]
-        if len(partes) <= 1:
-            saida.append(t)
-            continue
-        saida.append({"falante": t["falante"], "texto": partes[0]})
-        for p in partes[1:]:
-            saida.append({"falante": "L", "texto": p})
-    return saida
 
 
 _CREDITO_CANTO = re.compile(

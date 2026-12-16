@@ -318,6 +318,50 @@ def _sem_sigla_inicial(texto: str) -> str:
     return _SIGLA_FALANTE_RE.sub("", texto or "", count=1)
 
 
+# Número de intenção numerada ("1. Pelo Papa ..."). Usado para separar as
+# preces amassadas num único turno do folheto em turnos próprios (falante L).
+_PRECE_NUMERADA = re.compile(r"\s+(?=\d+\.\s)")
+
+
+def _separar_preces(turnos: list[dict]) -> list[dict]:
+    """Oração dos Fiéis: cada intenção numerada ("1. Pelo Papa...") vira um
+    turno próprio (falante "L"). Sem isso, o pdf junta todas as intenções no
+    turno da resposta do povo e o auditor marca CRÍTICA
+    preces_amassadas_em_um_turno."""
+    saida: list[dict] = []
+    for t in turnos:
+        partes = [p.strip() for p in _PRECE_NUMERADA.split(t.get("texto") or "")
+                  if p.strip()]
+        if len(partes) <= 1:
+            saida.append(t)
+            continue
+        saida.append({"falante": t["falante"], "texto": partes[0]})
+        for p in partes[1:]:
+            saida.append({"falante": "L", "texto": p})
+    return saida
+
+
+def _corte_aviso_da_paroquia(corpo: str) -> str:
+    """Corta do corpo de um canto/salmo o rodapé/aviso da paróquia que vem
+    depois da letra (ex.: campanha vocacional, telefone de contato).
+
+    Não é conteúdo litúrgico e, se ficar colado na última estrofe aberta, o
+    validador de ``palavras coladas (camelCase)`` rejeita o campo ``estrofes``
+    do Canto no banco (persistir_missa -> _ancorar_blocos_da_missa).
+    Espelha o corte já feito na montagem (_bloco_dict, tipo canto).
+    """
+    linhas = corpo.split("\n")
+    corte = None
+    for i, linha in enumerate(linhas):
+        t = linha.strip()
+        if i > 0 and 4 <= len(t) <= 40 and t.isupper() and not t.startswith("REFR"):
+            corte = i
+            break
+    if corte is not None:
+        linhas = linhas[:corte]
+    return "\n".join(linhas)
+
+
 def _norm_linha_estrofe(s: str) -> str:
     """Remove barras de separador de verso do início/fim de uma linha (são
     artefatos da quebra do PDF) e espaços nas bordas. Barras internas são
@@ -386,26 +430,30 @@ def _campos_texto_da_secao(sessao: Sessao, tipo: str | None) -> dict:
     Usa o ``tipo`` do ESQUEMA Pydantic (leitura, salmo, canto, oracao,
     dialogo, aclamacao, antifona), não o id da seção.
     """
+    # Rodapé/aviso da paróquia depois do canto não é conteúdo litúrgico: corta
+    # antes de gerar refrão/estrofes/texto, para que o validador de camelCase
+    # do Canto não rejeite o campo `estrofes` na re-anconagem da persistência.
+    corpo = _corte_aviso_da_paroquia(sessao.corpo)
     tipo_key = (tipo or "").lower()
     if tipo_key == "leitura":
-        return {"introducao": _sem_sigla_inicial(_sem_referencia(sessao.corpo))}
+        return {"introducao": _sem_sigla_inicial(_sem_referencia(corpo))}
     if tipo_key == "dialogo":
         return {
             "turnos": [
                 {"falante": t["falante"], "texto": t["texto"]}
-                for t in _extrair_turnos(sessao.corpo.split("\n"))
+                for t in _extrair_turnos(corpo.split("\n"))
             ]
         }
     if tipo_key == "aclamacao":
-        return {"refrao": ["Aleluia"], "versiculo": _sem_sigla_inicial(sessao.corpo)}
+        return {"refrao": ["Aleluia"], "versiculo": _sem_sigla_inicial(corpo)}
     if tipo_key == "antifona":
-        return {"texto": _sem_sigla_inicial(sessao.corpo)}
+        return {"texto": _sem_sigla_inicial(corpo)}
     campos_def = _CAMPOS_POR_TIPO.get(tipo_key, ("texto",))
     campos: dict = {}
     if "texto" in campos_def:
-        campos["texto"] = _sem_sigla_inicial(sessao.corpo)
+        campos["texto"] = _sem_sigla_inicial(corpo)
     if "refrao" in campos_def or "estrofes" in campos_def:
-        refrao, estrofes = _parse_refrao_estrofes(sessao.corpo)
+        refrao, estrofes = _parse_refrao_estrofes(corpo)
         if "refrao" in campos_def:
             campos["refrao"] = [_sem_sigla_inicial(r) for r in refrao]
         if "estrofes" in campos_def:
@@ -449,7 +497,13 @@ def ancorar_blocos(texto_limpo: str, blocos: list[dict]) -> list[dict]:
             "texto_exato_pdf": sessao.corpo,
         }
         corrigido["secao"] = secao
-        corrigido.update(_campos_texto_da_secao(sessao, bloco.get("tipo")))
+        campos = _campos_texto_da_secao(sessao, bloco.get("tipo"))
+        if bloco.get("tipo") == "dialogo" and secao == "preces":
+            # O folheto imprime todas as intenções numa só linha/turno; o
+            # auditor pós-persistência marca CRÍTICA preces_amassadas_em_um_turno.
+            # Separa cada intenção num turno próprio (mesmo critério da fase2).
+            campos["turnos"] = _separar_preces(campos["turnos"])
+        corrigido.update(campos)
         # Referência bíblica vem do PDF (item 3) para leitura/salmo/evangelho/aclamacao.
         if bloco.get("tipo") in ("leitura", "primeira_leitura", "segunda_leitura",
                                  "evangelho", "salmo", "salmo_responsorial", "aclamacao"):
