@@ -453,6 +453,17 @@ def _palavra_do_dia(blocos: list[dict]) -> dict | None:
     return None
 
 
+def _limpar_titulo(titulo: str | None) -> str | None:
+    """Título igual ao das missas publicadas pelo LLM: sem o lema do ano
+    ("Ano Jubilar Arquidiocesano") e sem o grau no fim ("Todos os Santos
+    Solenidade" -> "Todos os Santos")."""
+    if not titulo:
+        return titulo
+    t = re.sub(r"\s*[–-]?\s*Ano Jubilar.*$", "", titulo, flags=re.I).strip()
+    t = re.sub(r"\s+(Solenidade|Festa|Mem[óo]ria)$", "", t, flags=re.I).strip()
+    return t or titulo
+
+
 def _titulo_completo(texto_limpo: str, titulo: str | None) -> str | None:
     """Título da capa quebrado em linhas ("Imaculada Conceição da
     Bem-Aventurada" + "Virgem Maria"): junta as linhas curtas seguintes até
@@ -617,8 +628,8 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     ano_liturgico = meta.get("ano_liturgico") or "A"
     if ano_liturgico not in ("A", "B", "C"):
         ano_liturgico = "A"
-    meta["titulo_celebracao"] = _titulo_completo(
-        texto_limpo, meta.get("titulo_celebracao"))
+    meta["titulo_celebracao"] = _limpar_titulo(_titulo_completo(
+        texto_limpo, meta.get("titulo_celebracao")))
     if (meta.get("titulo_celebracao") or "Missa do Dia") == "Missa do Dia":
         # Folheto sem cabeçalho legível (ex.: São Paulo, título em imagem):
         # ano litúrgico e domingo do Advento saem do CALENDÁRIO, por código.
