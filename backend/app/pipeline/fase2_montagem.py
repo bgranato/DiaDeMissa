@@ -297,6 +297,11 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
         turnos = _extrair_turnos(corpo.split("\n"))
         if secao_id == "preces":
             turnos = _separar_preces(turnos)
+        if not turnos and corpo.strip():
+            # Texto rezado por todos sem sigla P./T. (ex.: Glória no folheto de
+            # São Paulo): um turno da assembleia, com o texto do PDF.
+            turnos = [{"falante": "T", "texto": " ".join(
+                l.strip() for l in corpo.split("\n") if l.strip())}]
         return {
             **base,
             "referencia": referencia,
@@ -606,6 +611,60 @@ def _capa_para_o_inicio(texto: str) -> str:
     return "\n".join(bloco + resto)
 
 
+def _secoes_na_ordem_do_numero(texto: str) -> str:
+    """Folheto em colunas (ex.: São Paulo, 31/05/2026) pode ser extraído fora
+    de ordem: "3. BÊNÇÃO E ASPERSÃO", "4. GLÓRIA", "5. COLETA" saíam ANTES de
+    "RITOS INICIAIS". Se os números das seções não estão em ordem, reordena
+    os trechos pelo número impresso no folheto (o divisor de seção vai junto
+    da seção seguinte). O texto é o mesmo, só muda a ordem."""
+    secoes = dividir_em_secoes(texto)
+    if len(secoes) < 3:
+        return texto
+    nums = [_numero_folheto(x) for x in secoes]
+    vistos = [n for n in nums if n is not None]
+    if vistos == sorted(vistos):
+        return texto
+    linhas = texto.split("\n")
+    prelude = linhas[:secoes[0].inicio]
+    # chave de cada seção: seu número; divisor/sem número herda o da próxima
+    chaves: list[float] = [0.0] * len(secoes)
+    prox = 999.0
+    for i in range(len(secoes) - 1, -1, -1):
+        if nums[i] is not None:
+            prox = float(nums[i])
+            chaves[i] = prox
+        else:
+            chaves[i] = prox - 0.5
+    ordem = sorted(range(len(secoes)), key=lambda i: (chaves[i], i))
+    corpo: list[str] = []
+    for i in ordem:
+        corpo.extend(linhas[secoes[i].inicio:secoes[i].fim])
+    resto = linhas[secoes[-1].fim:] if secoes[-1].fim < len(linhas) else []
+    return "\n".join(prelude + corpo + resto)
+
+
+_PEQUENAS = {"da", "de", "do", "das", "dos", "e", "a", "o", "ao", "em", "na", "no"}
+
+
+def _titulo_em_maiusculas(texto_limpo: str) -> str | None:
+    """Capa de São Paulo: "SOLENIDADE DA" + "SANTÍSSIMA TRINDADE" em linhas
+    separadas -> "Santíssima Trindade"."""
+    linhas = [l.strip() for l in texto_limpo.split("\n")]
+    for i, l in enumerate(linhas[:120]):
+        if re.match(r"^(SOLENIDADE|FESTA)(\s+(DA|DE|DO|DOS|DAS))?$", l):
+            partes = []
+            for x in linhas[i + 1:i + 3]:
+                if x and x.isupper() and len(x) <= 40 and not re.match(r"^\d", x):
+                    partes.append(x)
+                else:
+                    break
+            if partes:
+                pal = " ".join(partes).lower().split()
+                return " ".join(w if (w in _PEQUENAS and k) else w[:1].upper() + w[1:]
+                                for k, w in enumerate(pal))
+    return None
+
+
 def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     """Monta uma missa 100% por código, sem LLM.
 
@@ -650,6 +709,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     # "Alegrai-" + "-vos" -> "saciar-nos", "Alegrai-vos".
     texto_limpo = re.sub(r"(\w)-[ \t]*\n[ \t]*-(\w)", r"\1-\2", texto_limpo)
     texto_limpo = _capa_para_o_inicio(texto_limpo)
+    texto_limpo = _secoes_na_ordem_do_numero(texto_limpo)
 
     # 2. Secoes do folheto
     secoes = dividir_em_secoes(texto_limpo)
@@ -670,7 +730,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         if _titulo:
             meta["titulo_celebracao"] = _titulo
         else:
-            _capa = _titulo_da_capa(texto_limpo)
+            _capa = _titulo_da_capa(texto_limpo) or _titulo_em_maiusculas(texto_limpo)
             if _capa:
                 meta["titulo_celebracao"] = _capa
 
@@ -685,6 +745,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     tipos["homilia"] = ("oracao", None)
     tipos["ato_entrega"] = ("oracao", None)
     tipos["oracao_jubileu"] = ("oracao", None)
+    tipos["oracao_patrono"] = ("oracao", None)
     tipos["momento_silencio"] = ("oracao", None)
     blocos: list[dict] = []
     ordem = 0

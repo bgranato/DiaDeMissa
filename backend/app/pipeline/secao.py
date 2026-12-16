@@ -56,6 +56,13 @@ _CABEÇALHOS_NUMERADOS: list[tuple[str, str, str]] = [
     (r"oração\s+sobre\s+as|oracao\s+sobre\s+as", "sobre_ofertas", "Sobre as Oferendas"),
     (r"oração\s+após\s+a|oracao\s+apos\s+a", "depois_comunhao", "Depois da Comunhão"),
     (r"homilia\s*$", "homilia", "Homilia"),
+    # São Paulo, solenidades (31/05/2026): aspersão no lugar do ato
+    # penitencial, Glória sozinho, Cântico de Daniel no lugar do salmo,
+    # oração ao padroeiro.
+    (r"b[êe]n[çc][ãa]o\s+e\s+aspers", "ato_penitencial", "Bênção e Aspersão da Água"),
+    (r"gl[óo]ria\s*$", "hino_louvor", "Hino de Louvor"),
+    (r"c[âa]ntico\b", "salmo", "Salmo Responsorial"),
+    (r"ora[çc][ãa]o\s+ao\s+nosso", "oracao_patrono", "Oração ao Nosso Padroeiro"),
     # Missas especiais (ex.: Peregrinação a Aparecida, 29/08/2026)
     (r"sobre\s+as\s+oferendas", "sobre_ofertas", "Sobre as Oferendas"),
     (r"ato\s+de\s+(?:entrega|consagra)", "ato_entrega", "Ato de Entrega"),
