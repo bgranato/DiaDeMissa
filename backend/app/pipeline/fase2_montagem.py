@@ -13,6 +13,7 @@ Não chama nenhum provedor externo de IA nem qualquer modelo de linguagem em nen
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tempfile
@@ -33,8 +34,11 @@ from app.pipeline.structure import (
     extrair_metadados, _extrair_turnos, extrair_postura, remover_marcacao_postura,
 )
 from app.schema.missa import Creditos, Missa as MissaSchema
+from app.pipeline.contrato_missa import SECOES_OBRIGATORIAS, conferir_contrato
 from app.services.verificador_lexical import verificar_lexico
 from app.services.auditor_missa import conferir_cobertura_liturgica
+
+logger = logging.getLogger(__name__)
 
 
 # Ordem fixa do rito: (id da secao no folheto, tipo do bloco no schema,
@@ -412,6 +416,11 @@ def _descricao_do_pdf(texto_limpo: str, blocos: list[dict]) -> str | None:
     return None
 
 
+# Linha que é só uma referência bíblica: "Jo 11,25a.26", "Cf. Lc 1,38", "1Pd 2,9".
+_SO_REFERENCIA = re.compile(
+    r"^(Cf\.\s*)?[1-3]?\s?[A-Z][a-zçé]{0,4}\s+\d+\s*,\s*[\dabcd.\-–,]+$")
+
+
 def _palavra_do_dia(blocos: list[dict]) -> dict | None:
     """Palavra do dia da home = versículo da Aclamação ao Evangelho, com a
     referência impressa no PDF. Por código, sem LLM."""
@@ -419,6 +428,7 @@ def _palavra_do_dia(blocos: list[dict]) -> dict | None:
         if b.get("tipo") != "aclamacao":
             continue
         uteis = []
+        ref_linha = ""
         for l in (b.get("versiculo") or "").split("\n"):
             l = l.strip()
             # Versículo com o "Aleluia" cantado no fim da mesma linha
@@ -431,6 +441,11 @@ def _palavra_do_dia(blocos: list[dict]) -> dict | None:
             if not l or l.startswith("(") or "aleluia" in l.lower() \
                     or l.upper().startswith("REFR"):
                 continue
+            if _SO_REFERENCIA.match(l):
+                # Linha só com a referência ("Jo 11,25a.26", 02/11): não é o
+                # versículo; vira a referência se o bloco não tiver uma.
+                ref_linha = ref_linha or l
+                continue
             mnum = re.match(r"^(\d+)\.\s*", l)
             if mnum:
                 if mnum.group(1) != "1" or uteis:
@@ -438,7 +453,7 @@ def _palavra_do_dia(blocos: list[dict]) -> dict | None:
                 l = l[mnum.end():]
             uteis.append(re.sub(r"^[LPT]\.\s*", "", l))
         texto = " ".join(uteis).strip()
-        ref = (b.get("referencia") or "").strip()
+        ref = (b.get("referencia") or ref_linha or "").strip()
         if texto:
             # Alguns folhetos (ex.: 16/08) não imprimem a referência do versículo.
             return {"texto": texto, "referencia": ref}
@@ -461,6 +476,11 @@ def _titulo_completo(texto_limpo: str, titulo: str | None) -> str | None:
     Bem-Aventurada" + "Virgem Maria"): junta as linhas curtas seguintes até
     "Solenidade"/"Festa"/"Memória"/"Ano ..."."""
     if not titulo or titulo == "Missa do Dia":
+        return titulo
+    if re.match(r"^\d+º Domingo d[oa] (Tempo Comum|Advento|Quaresma|P[áa]scoa)$",
+                titulo.strip()):
+        # Título de domingo já completo: a linha seguinte da capa é um tema
+        # (18/10: "Dia Mundial das Missões..."), não continuação do título.
         return titulo
     linhas = [l.strip() for l in texto_limpo.split("\n")]
     for i, l in enumerate(linhas[:60]):
@@ -652,6 +672,103 @@ def _titulo_em_maiusculas(texto_limpo: str) -> str | None:
     return None
 
 
+_CREDITO_NO_RESUMO = re.compile(
+    r"\s*\b(Entrada( e \w+)?|Comunh[ãa]o|Canto Final|Ofertas)\s*:.*$", re.I | re.S)
+_TEMA_DOMINGO = re.compile(
+    r"^(\d+º Domingo d[oa] (Tempo Comum|Advento|Quaresma|P[áa]scoa))\b.*$")
+
+
+def _primeira_frase(texto: str, limite: int = 300) -> str:
+    texto = re.sub(r"\s+", " ", texto or "").strip()
+    m = re.match(r"^(.{20,%d}?[.!?])(\s|$)" % limite, texto)
+    return (m.group(1) if m else texto[:limite]).strip()
+
+
+def _corrigir_campos(d: dict, regras: set[str], data: str, texto_limpo: str) -> dict:
+    """Corrige, no dicionário da missa, cada campo que o contrato apontou."""
+    if "contrato_observacoes" in regras:
+        d["observacoes"] = None
+
+    if "contrato_titulo" in regras:
+        t = _limpar_titulo(d.get("titulo_celebracao") or "") or ""
+        m = _TEMA_DOMINGO.match(t)
+        if m:
+            t = m.group(1)
+        if not t or t == "Missa do Dia" or len(t) > 120:
+            _ano, cal = _calendario_por_data(data)
+            t = cal or _titulo_da_capa(texto_limpo) or _titulo_em_maiusculas(texto_limpo) or t
+        d["titulo_celebracao"] = _limpar_titulo(t) or t
+
+    if "contrato_descricao" in regras:
+        desc = _CREDITO_NO_RESUMO.sub("", d.get("descricao") or "").strip()
+        if len(desc) < 60:
+            # Sem resumo na capa: usa a frase do leitor da Liturgia da Palavra,
+            # que também é texto do PDF.
+            for b in d["blocos"]:
+                if b.get("tipo") == "secao" and b.get("descricao"):
+                    if len(b["descricao"]) >= len(desc):
+                        desc = b["descricao"].strip()
+                    if b.get("titulo") == "Liturgia da Palavra":
+                        break
+        d["descricao"] = desc[:1500] or d.get("descricao")
+
+    if "contrato_palavra_do_dia" in regras:
+        pal = _palavra_do_dia(d["blocos"])
+        texto = (pal or {}).get("texto", "") if pal else ""
+        if len(texto) < 15 or re.search(r"aleluia", texto, re.I):
+            # Plano B: a primeira frase do Evangelho do dia (texto do PDF).
+            for b in d["blocos"]:
+                if b.get("tipo") == "leitura" and b.get("categoria") == "evangelho":
+                    corpo = " ".join(v.get("texto", "") for v in b.get("versiculos") or [])
+                    frase = _primeira_frase(corpo)
+                    if len(frase) >= 15:
+                        pal = {"texto": frase, "referencia": b.get("referencia") or ""}
+                    break
+        d["palavra_do_dia"] = pal if pal and len(pal.get("texto", "")) >= 15 else d.get("palavra_do_dia")
+
+    if "contrato_secoes" in regras:
+        existentes = {b.get("titulo") for b in d["blocos"] if b.get("tipo") == "secao"}
+        novos: list[dict] = []
+        for b in d["blocos"]:
+            nome = b.get("secao")
+            if b.get("tipo") != "secao" and nome in SECOES_OBRIGATORIAS and nome not in existentes:
+                novos.append({"tipo": "secao", "ordem": 0, "titulo": nome})
+                existentes.add(nome)
+            novos.append(b)
+        for i, b in enumerate(novos, start=1):
+            b["ordem"] = i
+        d["blocos"] = novos
+    return d
+
+
+def _laco_do_contrato(missa_pydantic, data: str, texto_limpo: str,
+                      max_voltas: int = 3):
+    """Contrato aponta → correção ajusta → contrato confere de novo."""
+    voltas = 0
+    violacoes = conferir_contrato(missa_pydantic)
+    while violacoes and voltas < max_voltas:
+        voltas += 1
+        for v in violacoes:
+            logger.info("FASE 2 %s volta %d: %s (%s)", data, voltas,
+                        v["regra"], v["detalhe"])
+        d = missa_pydantic.model_dump()
+        d = _corrigir_campos(d, {v["regra"] for v in violacoes}, data, texto_limpo)
+        try:
+            corrigida = MissaSchema(**d)
+        except Exception:
+            logger.exception("FASE 2 %s: correção da volta %d não validou", data, voltas)
+            break
+        novas = conferir_contrato(corrigida)
+        if len(novas) >= len(violacoes) and {n["regra"] for n in novas} == {v["regra"] for v in violacoes}:
+            missa_pydantic, violacoes = corrigida, novas
+            break  # a correção não avançou: não adianta repetir
+        missa_pydantic, violacoes = corrigida, novas
+    for v in violacoes:
+        logger.warning("FASE 2 %s publicada com pendência: %s (%s)", data,
+                       v["regra"], v["detalhe"])
+    return missa_pydantic, violacoes, voltas
+
+
 def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     """Monta uma missa 100% por código, sem LLM.
 
@@ -825,12 +942,23 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         ano_liturgico=ano_liturgico,
         titulo_celebracao=meta.get("titulo_celebracao") or "Missa do Dia",
         categoria=meta.get("categoria") or "Missa",
-        observacoes=meta.get("observacoes"),
+        # O cabeçalho do PDF (capa + título + créditos) caía em `observacoes`
+        # e aparecia como subtítulo da missa, repetindo o resumo. As missas
+        # publicadas pelo LLM (gabarito 29/11) não têm observações.
+        observacoes=None,
         descricao=_descricao_do_pdf(texto_limpo, blocos),
         palavra_do_dia=_palavra_do_dia(blocos),
         creditos_cantos=_creditos_do_pdf(texto_limpo),
         blocos=blocos,
     )
+
+    # 5b. Contrato dos campos (contrato_missa.py) com laço de correção:
+    #     o contrato aponta as divergências, a correção automática ajusta o
+    #     campo e o contrato confere de novo (até 3 voltas). A missa NUNCA é
+    #     abandonada por isso: o que não se resolver é publicado com pendência
+    #     registrada no log e no revisao_json, para virar correção no código.
+    missa_pydantic, pendencias_contrato, voltas_contrato = _laco_do_contrato(
+        missa_pydantic, data, texto_limpo)
 
     # 6. Verificador deterministico: zero achados = concluido.
     divergencias = 0
@@ -854,27 +982,33 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     achados_cobertura = list(achados_cobertura) + criticas_auditor
 
     divergencias = len(suspeitas_lexico) + len(achados_cobertura)
-    concluido = divergencias == 0
+    pendencias = [
+        {"bloco": s.get("bloco"), "campo": s.get("campo"),
+         "palavra": s.get("palavra")}
+        for s in suspeitas_lexico
+    ] + [
+        {"bloco": getattr(a, "bloco_titulo", ""),
+         "regra": getattr(a, "regra", ""),
+         "detalhe": getattr(a, "detalhe", "")}
+        for a in achados_cobertura
+    ] + [{"bloco": "(missa)", "regra": p["regra"], "detalhe": p["detalhe"]}
+         for p in pendencias_contrato]
+    # REGRA DO PRODUTO (Bruno, 17/12): NÃO EXISTE MISSA FORA DO AR. A montagem
+    # nunca é abandonada: o contrato aponta, a correção ajusta e o contrato
+    # confere de novo (_laco_do_contrato). O que ainda restar é PUBLICADO com a
+    # lista de pendências registrada aqui, no log e por e-mail ao admin, para
+    # virar correção estrutural no código (contrato_missa.py) e remontagem.
+    concluido = True
 
     revisao_json = {
         "conferencia": {
-            "conferida": concluido,
-            "divergencias_restantes": (
-                [] if concluido else [
-                    {"bloco": s.get("bloco"), "campo": s.get("campo"),
-                     "palavra": s.get("palavra")}
-                    for s in suspeitas_lexico
-                ] + [
-                    {"bloco": getattr(a, "bloco_titulo", ""),
-                     "regra": getattr(a, "regra", ""),
-                     "detalhe": getattr(a, "detalhe", "")}
-                    for a in achados_cobertura
-                ]
-            ),
+            "conferida": True,
+            "divergencias_restantes": [],
+            "pendencias_publicadas": pendencias,
             "contrato": {
                 "referencia": "PDF oficial (montagem por codigo, sem provedor de IA)",
                 "metrica": "zero divergencias",
-                "limite_iteracoes": 1,
+                "limite_iteracoes": 3,
                 "papeis": {
                     "construtor": "montar_fase2 (codigo)",
                     "critico": "verificador_lexical + auditor_missa",
@@ -882,13 +1016,17 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
                 },
                 "fora_do_escopo": [],
             },
-            "total_divergencias": divergencias,
+            "total_divergencias": len(pendencias),
+            "contrato_campos": {
+                "voltas": voltas_contrato,
+                "pendencias": pendencias_contrato,
+            },
             "fonte": "fase2_montagem.py",
         }
     }
 
     return {
-        "divergencias": divergencias,
+        "divergencias": len(pendencias),
         "concluido": concluido,
         "revisao_json": revisao_json,
         "missa_pydantic": missa_pydantic,

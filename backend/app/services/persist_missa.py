@@ -205,14 +205,15 @@ def persistir_missa(
         from app.services.auditor_missa import auditar_missa
         rel = auditar_missa(missa)
         if rel.tem_critica:
-            missa.status_processamento = "pendente_revisao"
-            db.add(missa)
-            db.commit()
-            db.refresh(missa)
+            # REGRA DO PRODUTO (Bruno, 17/12): NÃO EXISTE MISSA FORA DO AR.
+            # O auditor não esconde mais a missa (antes: pendente_revisao);
+            # os críticos vão para o log para virar correção na montagem.
             logging.getLogger(__name__).warning(
-                "Missa %s (PDF) marcada pendente_revisao — %d crítico(s)",
+                "Missa %s publicada com %d crítico(s) do auditor: %s",
                 missa.data,
                 sum(1 for a in rel.achados if a.severidade == "CRÍTICA"),
+                "; ".join(f"{a.regra}: {a.detalhe}" for a in rel.achados
+                          if a.severidade == "CRÍTICA")[:800],
             )
     except Exception:
         logging.getLogger(__name__).exception(

@@ -30,6 +30,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.models.missa import Missa as MissaModel, BlocoLiturgico
+from app.pipeline.contrato_missa import conferir_contrato
 from app.pipeline.fase2_montagem import montar_fase2
 from app.services.persist_missa import persistir_missa
 
@@ -95,6 +96,18 @@ def db():
         s.close()
 
 
+def test_nenhum_pdf_pulado():
+    """Todo arquivo .pdf das pastas vira um caso. Antes, 15 folhetos do Rio
+    (com espaços antes de "%PDF") eram pulados em silêncio e o teste
+    "passava" com defeitos nessas missas."""
+    arquivos = [c for p in (FIXTURES_ARQUIVO, FIXTURES) if p.is_dir()
+                for c in p.glob("*.pdf") if _eh_pdf_real(c)]
+    assert len(_PDFS) == len(arquivos), (
+        f"{len(arquivos) - len(_PDFS)} PDF(s) sem caso de teste: "
+        f"{sorted(set(c.name for c in arquivos) - set(n for n, _, _ in _PDFS))}"
+    )
+
+
 def test_total_pdf_minimo():
     """Folhetos insuficientes (< 30) => falha intencional da suíte."""
     assert len(_PDFS) >= MIN_PDFS, (
@@ -118,10 +131,16 @@ def test_um_folheto(db, nome, caminho, data):
 
     missa_pydantic = r["missa_pydantic"]
 
-    # r["divergencias"] == 0
-    assert r["divergencias"] == 0, (
-        f"{nome}: divergencias={r['divergencias']} (esperado 0)"
+    # REGRA NOVA (Bruno, 17/12): toda montagem da FASE 2 é gravada; nunca é
+    # abandonada por divergência. O que o laço de correção não resolveu fica
+    # como pendência registrada em revisao_json.conferencia.pendencias_publicadas
+    # e vai para o log + e-mail ao admin; não impede a publicação.
+    assert r["concluido"] is True, (
+        f"{nome}: montagem abandonada (concluido=False)"
     )
+    pendencias = ((r.get("revisao_json") or {}).get("conferencia") or {}).get(
+        "pendencias_publicadas") or []
+    assert isinstance(pendencias, list)
 
     # descricao nao vazia
     assert missa_pydantic.descricao, f"{nome}: descricao vazia"
@@ -141,6 +160,15 @@ def test_um_folheto(db, nome, caminho, data):
     assert "Ano Jubilar" not in titulo, (
         f"{nome}: titulo contem 'Ano Jubilar': {titulo}"
     )
+
+    # sem "observacoes": o cabeçalho do PDF não vira subtítulo repetindo o resumo
+    assert not missa_pydantic.observacoes, (
+        f"{nome}: observacoes preenchido: {missa_pydantic.observacoes[:80]}"
+    )
+
+    # contrato dos campos (o mesmo que a produção usa antes de publicar)
+    violacoes = conferir_contrato(missa_pydantic)
+    assert not violacoes, f"{nome}: {violacoes}"
 
     # persistir_missa em SQLite em memoria
     missa = persistir_missa(

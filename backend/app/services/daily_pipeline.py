@@ -463,10 +463,11 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
             # motivo no log). Agora o motivo vai para o log.
             logger.exception("FASE 2 falhou com exceção para %s", iso)
             resultado_fase2 = None
-        if resultado_fase2 is not None and (
-            resultado_fase2.get("divergencias") == 0
-            and resultado_fase2.get("concluido") is True
-        ):
+        # REGRA DO PRODUTO (Bruno, 17/12): NÃO EXISTE MISSA FORA DO AR.
+        # Toda montagem da FASE 2 é publicada. Pendências que o laço de
+        # correção não resolveu vão para o log e por e-mail ao admin, para
+        # virarem correção estrutural (contrato_missa.py) e remontagem.
+        if resultado_fase2 is not None:
             missa_db = persistir_missa(
                 db,
                 resultado_fase2["missa_pydantic"],
@@ -474,15 +475,23 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
                 fonte_url=(fonte_celular.url if fonte_celular else None),
                 revisao_json=resultado_fase2["revisao_json"],
             )
+            pendencias = ((resultado_fase2.get("revisao_json") or {})
+                          .get("conferencia") or {}).get("pendencias_publicadas") or []
             logger.info(
-                "Missa %s gravada pela FASE 2 (sem LLM), id=%s, divergencias=0, "
-                "status=%s", iso, missa_db.id, missa_db.status_processamento,
+                "Missa %s gravada pela FASE 2 (sem LLM), id=%s, divergencias=%s, "
+                "status=%s", iso, missa_db.id, len(pendencias),
+                missa_db.status_processamento,
             )
+            if pendencias:
+                logger.warning("Missa %s publicada com %d pendência(s): %s",
+                               iso, len(pendencias), str(pendencias)[:800])
+                if not forcar:
+                    _alertar_pendencias(db, iso, pendencias)
             return {
                 "status": "publicada_fase2",
                 "data": iso,
                 "hash": h,
-                "divergencias": 0,
+                "divergencias": len(pendencias),
             }
         # Senão (divergencias > 0, nao concluido ou excecao na FASE 2).
         if resultado_fase2 is not None:
@@ -565,3 +574,23 @@ def _motivo_geral(resultados: list[dict]) -> str:
     for r in resultados:
         contagem[r.get("status", "?")] = contagem.get(r.get("status", "?"), 0) + 1
     return f"{len(resultados)} edição(ões): " + ", ".join(f"{v}x {k}" for k, v in sorted(contagem.items()))
+
+
+def _alertar_pendencias(db, iso: str, pendencias: list) -> None:
+    """E-mail ao admin: missa publicada com pendências da montagem. Não bloqueia."""
+    try:
+        from app.services.alerta_folheto_faltando import _destinatarios
+        from app.services.email_sender import enviar_email
+        linhas = "".join(
+            f"<li>{p.get('regra') or p.get('campo') or ''}: "
+            f"{p.get('detalhe') or p.get('palavra') or ''} ({p.get('bloco') or ''})</li>"
+            for p in pendencias[:30])
+        for email, _nome in _destinatarios(db):
+            enviar_email(
+                email,
+                f"Dia de Missa: missa {iso} publicada com {len(pendencias)} pendência(s)",
+                f"<p>A missa de {iso} foi publicada. A montagem deixou estas "
+                f"pendências para corrigir no código:</p><ul>{linhas}</ul>",
+            )
+    except Exception:
+        logger.exception("Falha ao enviar alerta de pendências de %s", iso)
