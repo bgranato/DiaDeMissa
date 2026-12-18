@@ -74,3 +74,56 @@ def conferir_contrato(missa) -> list[dict]:
         v.append(_v("leituras", f"só {len(leituras)} leitura(s); mínimo 2"))
 
     return v
+
+
+# --- Data do folheto -------------------------------------------------------
+# Por que existe (18/12): havia missas publicadas em data errada. 12/06/2026
+# tinha o folheto de 06/12 (o nome "06-12-2026" lido como mês-dia) e 07 a
+# 12/09 tinham cópias dos folhetos de 06/09 e 13/09 (a rodada antiga gravava o
+# folheto vigente com a data do DIA EM QUE RODOU). A causa comum: a data vinha
+# de fora (dia da rodada, nome do arquivo, pedido) e não do que está IMPRESSO no
+# PDF. Agora a data impressa manda: folheto de outra data não é gravado.
+
+_MESES = {"janeiro": 1, "fevereiro": 2, "março": 3, "marco": 3, "abril": 4,
+          "maio": 5, "junho": 6, "julho": 7, "agosto": 8, "setembro": 9,
+          "outubro": 10, "novembro": 11, "dezembro": 12}
+_DATA_EXTENSO = re.compile(
+    r"\b(\d{1,2})\s*[oº°]?\s+de\s+(" + "|".join(_MESES) + r")\s+de\s+(\d{4})\b", re.I)
+_DATA_BARRA = re.compile(r"\b(\d{2})/(\d{2})/(\d{4})\b")
+
+
+def data_impressa(texto: str):
+    """Primeira data completa impressa no começo do folheto (capa/cabeçalho).
+
+    Aceita "24 de maio de 2026", "1º de novembro de 2026" e "31/05/2026"
+    (dia/mês/ano, padrão brasileiro). Devolve `date` ou None.
+    """
+    from datetime import date as _date
+    trecho = (texto or "")[:6000]
+    achados = []
+    for m in _DATA_EXTENSO.finditer(trecho):
+        achados.append((m.start(), int(m.group(1)), _MESES[m.group(2).lower()], int(m.group(3))))
+    for m in _DATA_BARRA.finditer(trecho):
+        achados.append((m.start(), int(m.group(1)), int(m.group(2)), int(m.group(3))))
+    for _pos, d, mth, a in sorted(achados):
+        try:
+            return _date(a, mth, d)
+        except ValueError:
+            continue
+    return None
+
+
+def conferir_data_do_folheto(texto: str, data_pedida) -> str | None:
+    """None se o folheto é da data pedida; senão, o motivo (para o log)."""
+    impressa = data_impressa(texto)
+    if impressa is not None:
+        if impressa != data_pedida:
+            return (f"folheto impresso para {impressa.isoformat()}, "
+                    f"pedido para {data_pedida.isoformat()}")
+        return None
+    # Sem data impressa: folheto de domingo só vale para um domingo.
+    if re.search(r"\d+\s*º\s*domingo\s+d[oa]\s", (texto or "")[:6000], re.I) \
+            and data_pedida.weekday() != 6:
+        return (f"folheto de domingo pedido para {data_pedida.isoformat()}, "
+                f"que não é domingo")
+    return None

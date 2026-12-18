@@ -109,3 +109,28 @@ def test_missa_nunca_fica_fora_do_ar():
     corrigida, pendencias, _ = _laco_do_contrato(sem_leituras, "2026-11-15", texto)
     assert corrigida is not None
     assert [p["regra"] for p in pendencias] == ["contrato_leituras"]
+
+
+# --- Data impressa no folheto (18/12) ---
+from datetime import date
+
+from app.pipeline.contrato_missa import conferir_data_do_folheto, data_impressa
+
+
+def test_data_impressa_formatos():
+    assert data_impressa("Ano A – no 35 – 24 de maio de 2026 Domingo") == date(2026, 5, 24)
+    assert data_impressa("Ano A – no 60 – 1o de Novembro de 2026") == date(2026, 11, 1)
+    assert data_impressa("LT. 1 | Nº 02 | 06/12/2026 2º DOMINGO") == date(2026, 12, 6)
+
+
+def test_folheto_de_06_12_nao_vale_em_12_06():  # erro real: 12/06/2026
+    assert conferir_data_do_folheto("Nº 02 | 06/12/2026", date(2026, 6, 12))
+
+
+def test_folheto_de_domingo_nao_vale_em_dia_de_semana():  # erro real: 08 a 12/09
+    assert conferir_data_do_folheto("13 de setembro de 2026", date(2026, 9, 8))
+    assert conferir_data_do_folheto("2º Domingo do Advento", date(2026, 6, 12))
+
+
+def test_folheto_da_data_certa_passa():
+    assert conferir_data_do_folheto("13 de setembro de 2026", date(2026, 9, 13)) is None

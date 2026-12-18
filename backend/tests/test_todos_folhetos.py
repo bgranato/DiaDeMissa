@@ -30,7 +30,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.models.missa import Missa as MissaModel, BlocoLiturgico
-from app.pipeline.contrato_missa import conferir_contrato
+from app.pipeline.contrato_missa import conferir_contrato, conferir_data_do_folheto
 from app.pipeline.fase2_montagem import montar_fase2
 from app.services.persist_missa import persistir_missa
 
@@ -127,6 +127,17 @@ def test_um_folheto(db, nome, caminho, data):
     )
 
     pdf_bytes = caminho.read_bytes()
+
+    # a data impressa no folheto confere com a data (trava de 18/12)
+    import fitz
+    from datetime import date as _date
+    _doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    _txt = " ".join(_doc[i].get_text() for i in range(min(2, _doc.page_count)))
+    _doc.close()
+    assert conferir_data_do_folheto(_txt, _date.fromisoformat(data)) is None, (
+        f"{nome}: {conferir_data_do_folheto(_txt, _date.fromisoformat(data))}"
+    )
+
     r = montar_fase2(pdf_bytes, data)
 
     missa_pydantic = r["missa_pydantic"]

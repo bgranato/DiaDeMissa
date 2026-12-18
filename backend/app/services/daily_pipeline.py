@@ -393,6 +393,24 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
             logger.exception("Falha no download das fontes oficiais Celular/Celebrante (%s)", iso)
             return {"status": "erro_download", "motivo": str(e), "data": iso}
 
+    # A DATA IMPRESSA NO PDF MANDA (18/12): folheto de outra data não é
+    # arquivado nem gravado nesta data. Evita o erro de 12/06 (folheto de 06/12)
+    # e de 07 a 12/09 (cópias de 06/09 e 13/09). Não tira missa do ar: a data
+    # pedida não tem folheto próprio; o folheto já vale na data dele.
+    try:
+        import fitz as _fitz
+        from app.pipeline.contrato_missa import conferir_data_do_folheto
+        _doc = _fitz.open(stream=conteudo, filetype="pdf")
+        _texto_capa = " ".join(_doc[i].get_text() for i in range(min(2, _doc.page_count)))
+        _doc.close()
+        _motivo_data = conferir_data_do_folheto(_texto_capa, data_alvo)
+    except Exception:
+        logger.exception("Não foi possível ler a data impressa do folheto de %s", iso)
+        _motivo_data = None
+    if _motivo_data:
+        logger.error("FOLHETO DE OUTRA DATA, não gravado em %s: %s", iso, _motivo_data)
+        return {"status": "data_divergente", "motivo": _motivo_data, "data": iso}
+
     h = hash_pdf(conteudo)
     # O PDF arquivado é a referência auditável do Gauntlet. Sem conseguir
     # preservá-lo, não existe fonte contra a qual a montagem possa ser conferida
