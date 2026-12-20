@@ -234,10 +234,12 @@ def test_missa_via_openrouter_convergido_entra_concluido(monkeypatch):
                                 revisao_json=revisao_json,
                                 fonte_reserva=False,
                                 usou_openrouter_fallback=True)
+        # Ler o status enquanto a sessao ainda esta aberta: persistir_missa chama
+        # notificar_missa_disponivel, que faz commit() e expira os atributos;
+        # apos db.close() a leitura lancaria DetachedInstanceError.
+        assert missa.status_processamento == "concluido"
     finally:
         db.close()
-
-    assert missa.status_processamento == "concluido"
 
 
 def test_missa_sem_openrouter_aprovada_entra_concluido(monkeypatch):
@@ -273,10 +275,9 @@ def test_missa_sem_openrouter_aprovada_entra_concluido(monkeypatch):
                                 revisao_json=revisao_json,
                                 fonte_reserva=False,
                                 usou_openrouter_fallback=False)
+        assert missa.status_processamento == "concluido"
     finally:
         db.close()
-
-    assert missa.status_processamento == "concluido"
 
 
 # ---------------------------------------------------------------------------

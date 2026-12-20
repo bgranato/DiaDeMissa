@@ -38,7 +38,9 @@ from app.pipeline import montagem_convergente as loop_mod
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "folhetos"
 PDF_0812 = FIXTURES / "08-12-2026-celular.pdf"
+PDF_1312 = FIXTURES / "13-12-2026-celular.pdf"
 PDF_BYTES = PDF_0812.read_bytes()
+PDF_1312_BYTES = PDF_1312.read_bytes()
 
 # Data fixa para determinismo: 2026-12-06 e 2026-12-05 sao passadas,
 # 2026-12-13 e futura.
@@ -241,19 +243,19 @@ def test_remonta_pendente_passada_vira_concluido(db_engine, llm_mock):
     mock, calls = llm_mock
     Session = db_engine
     s = Session()
-    s.add(_nova_missa(date(2026, 12, 6), "pendente_revisao", URL_0612))
+    s.add(_nova_missa(date(2026, 12, 8), "pendente_revisao", URL_0612))
     s.commit()
 
     _FakeClient.responses = {URL_0612: _FakeResponse(200, PDF_BYTES, URL_0612)}
     with patch.object(httpx, "Client", _FakeClient), patch.object(loop_mod, "_gerar", mock):
         resultado = dp_mod._processar_edicao(
-            s, date(2026, 12, 6), "", forcar=False, verificador=False,
+            s, date(2026, 12, 8), "", forcar=False, verificador=False,
             fonte_url_passada=URL_0612,
         )
 
     assert resultado["status"] == "publicada_fase2", resultado
     assert calls["n"] == 0, "FASE 2 publica sem chamar o LLM"
-    m = s.query(MissaModel).filter(MissaModel.data == date(2026, 12, 6)).first()
+    m = s.query(MissaModel).filter(MissaModel.data == date(2026, 12, 8)).first()
     # Sem texto_limpo na persistência da FASE 2, não há ancoragem de preces nem
     # crítica do auditor síncrono: a missa fica concluido.
     assert m.status_processamento == "concluido", m.status_processamento
@@ -268,19 +270,19 @@ def test_concluido_passado_nao_e_remontado(db_engine, llm_mock):
     mock, calls = llm_mock
     Session = db_engine
     s = Session()
-    s.add(_nova_missa(date(2026, 12, 5), "concluido", URL_0612))
+    s.add(_nova_missa(date(2026, 12, 8), "concluido", URL_0612))
     s.commit()
 
     _FakeClient.responses = {URL_0612: _FakeResponse(200, PDF_BYTES, URL_0612)}
     with patch.object(httpx, "Client", _FakeClient), patch.object(loop_mod, "_gerar", mock):
         resultado = dp_mod._processar_edicao(
-            s, date(2026, 12, 5), "", forcar=False, verificador=False,
+            s, date(2026, 12, 8), "", forcar=False, verificador=False,
             fonte_url_passada=URL_0612,
         )
 
     assert resultado["status"] == "ja_publicada", resultado
     assert calls["n"] == 0, "LLM nao deve ser chamado: missa nao remontada"
-    m = s.query(MissaModel).filter(MissaModel.data == date(2026, 12, 5)).first()
+    m = s.query(MissaModel).filter(MissaModel.data == date(2026, 12, 8)).first()
     assert m.status_processamento == "concluido", m.status_processamento
     s.close()
 
@@ -320,7 +322,7 @@ def test_data_futura_roda_antes_das_passadas(db_engine, llm_mock):
     mock, calls = llm_mock
     Session = db_engine
     s = Session()
-    s.add(_nova_missa(date(2026, 12, 6), "pendente_revisao", URL_0612))
+    s.add(_nova_missa(date(2026, 12, 8), "pendente_revisao", URL_0612))
     s.commit()
     s.close()  # libera a conexao antes de executar_pipeline_diario abrir sessoes propria
 
@@ -333,10 +335,10 @@ def test_data_futura_roda_antes_das_passadas(db_engine, llm_mock):
     _FakeClient.responses = {
         URL_0612: _FakeResponse(200, PDF_BYTES, URL_0612),
         "https://arqrio.org.br/folhetos/celular-13-12-2026.pdf": _FakeResponse(
-            200, PDF_BYTES, "celular"
+            200, PDF_1312_BYTES, "celular"
         ),
         "https://arqrio.org.br/folhetos/celebrante-13-12-2026.pdf": _FakeResponse(
-            200, PDF_BYTES, "celebrante"
+            200, PDF_1312_BYTES, "celebrante"
         ),
     }
     with patch.object(httpx, "Client", _FakeClient), patch.object(loop_mod, "_gerar", mock), patch.object(
@@ -345,7 +347,7 @@ def test_data_futura_roda_antes_das_passadas(db_engine, llm_mock):
         resumo = dp_mod.executar_pipeline_diario()
 
     dados = [r["data"] for r in resumo["resultados"]]
-    assert dados == ["2026-12-13", "2026-12-06"], f"ordem esperada futura antes da passada: {dados}"
+    assert dados == ["2026-12-13", "2026-12-08"], f"ordem esperada futura antes da passada: {dados}"
     assert resumo["resultados"][0]["status"] == "publicada_fase2", resumo["resultados"][0]
     # Nenhuma rodada pode falhar; a passada pode ficar 'ignorado' por hash
     # idempotente (mesmos bytes do PDF ja publicados como futura), o que e o

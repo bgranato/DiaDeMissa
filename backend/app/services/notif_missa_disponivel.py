@@ -36,6 +36,19 @@ def notificar_missa_disponivel(db: Session, missa: Missa) -> dict:
         return {"enviados": 0, "motivo": "missa não publicada"}
     if getattr(missa, "alerta_email_enviado", False):
         return {"enviados": 0, "motivo": "já enviado"}
+    # 18/12: o aviso é só para missa NOVA, de hoje em diante. Remontagem de
+    # missa passada (correção retroativa, remontar-todas, montar-agora) NUNCA
+    # avisa os usuários: antes, missas antigas sem a marca de "enviado"
+    # dispararam e-mail para todos a cada correção.
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    if missa.data < hoje:
+        if not getattr(missa, "alerta_email_enviado", False):
+            missa.alerta_email_enviado = True
+            db.add(missa)
+            db.commit()
+        return {"enviados": 0, "motivo": "missa passada: sem aviso"}
 
     # Ativos, com e-mail, que NÃO desativaram. LEFT JOIN: quem ainda não tem linha
     # de preferências conta como opt-in (default True).

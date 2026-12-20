@@ -85,6 +85,9 @@ else
   echo "  pasta tmp-pdfs-falha nao existe ou esta vazia; ignorando."
 fi
 
+echo "== Conferindo a data impressa de cada folheto (regra 11)"
+python3 "$(dirname "$0")/../backend/scripts/conferir_datas_fixtures.py" "$FIXTURES_DIR" || echo "AVISO: conferência de datas não rodou"
+
 echo "== Resumo da pasta $FIXTURES_DIR"
 ls "$FIXTURES_DIR" | wc -l
 du -sh "$FIXTURES_DIR"

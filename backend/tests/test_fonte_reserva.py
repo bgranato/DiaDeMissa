@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from zoneinfo import ZoneInfo
 
 import app.pipeline.download as download_mod
 import app.services.daily_pipeline as dp
@@ -85,6 +86,13 @@ def test_data_da_reserva_pdf_extrai_data_da_capa(monkeypatch):
         return _Client()
 
     monkeypatch.setattr(download_mod.httpx, "Client", _baixar)
+    # Fixa hoje em 30/11/2026 para que a data da capa (01/12/2026) não seja
+    # rejeitada como data passada por _data_da_reserva_pdf.
+    class _FakeDate(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 11, 30)
+    monkeypatch.setattr(download_mod, "date", _FakeDate)
     data = _data_da_reserva_pdf()
     assert data == date(2026, 12, 1), f"esperava 2026-12-01, veio {data}"
 
@@ -145,6 +153,13 @@ def test_datas_disponiveis_ou_reserva_html_vazio_retorna_pdf(monkeypatch):
 
     # HTML sem nenhum link de folheto
     html = "<html><body>sem folheto aqui</body></html>"
+    # Fixa hoje em 30/11/2026 para que a data da capa (01/12/2026) não seja
+    # rejeitada como data passada por _data_da_reserva_pdf.
+    class _FakeDate(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 11, 30)
+    monkeypatch.setattr(download_mod, "date", _FakeDate)
     datas = datas_disponiveis_ou_reserva(html)
     assert datas == [date(2026, 12, 1)], f"esperava [2026-12-01], veio {datas}"
 
@@ -564,6 +579,9 @@ def test_execucao_reserva_mesmo_hash_remontada_nao_ignorada(monkeypatch, tmp_pat
     ``concluido`` com o mesmo hash e ignorada; uma ``pendente_revisao`` (incluindo
     a gravada pela regra antiga) e reprocessada para nova chance de convergencia.
     """
+    # Sombra D_FUTURA com a data impressa no PDF de reserva (01/12) para
+    # satisfazer a trava data_divergente (senão daria data_divergente).
+    D_FUTURA = date(2026, 12, 1)
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
     Session = sessionmaker(bind=eng)
@@ -655,6 +673,15 @@ def test_execucao_reserva_mesmo_hash_remontada_nao_ignorada(monkeypatch, tmp_pat
     # montar_e_publicar (orquestração da reserva) que e o alvo aqui.
     monkeypatch.setattr("app.pipeline.fase2_montagem.montar_fase2",
                         lambda *a, **k: None)
+
+    # Fixa hoje em 02/12/2026 para que D_FUTURA (01/12, data impressa da
+    # reserva) seja uma passada dentro da janela de 14 dias e seja processada.
+    class _HojeFixo:
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 2, 12, 0, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+
+    monkeypatch.setattr(dp, "datetime", _HojeFixo)
 
     ret = dp.executar_pipeline_diario()
 
@@ -967,7 +994,7 @@ def test_processar_edicao_reserva_baixa_pdf_do_loreto_celular(monkeypatch, tmp_p
     monkeypatch.setattr(dp, "CACHE_DIR", tmp_path)
 
     fonte = FonteFolheto(
-        data=date(2026, 12, 6),
+        data=date(2026, 12, 1),
         tipo="celular",
         url=(
             "https://www.loreto.org.br/wp-content/uploads/2026/11/"
@@ -1017,7 +1044,7 @@ def test_processar_edicao_reserva_baixa_pdf_do_loreto_celular(monkeypatch, tmp_p
     try:
         ret = dp._processar_edicao(
             db,
-            date(2026, 12, 6),
+            date(2026, 12, 1),
             "<html></html>",
             forcar=True,
             verificador=True,
@@ -1164,6 +1191,9 @@ def test_caminho_real_pendente_revisao_mesmo_hash_remontado_concluido(
     So missa concluido com mesmo hash e ignorada; pendente_revisao e
     reprocessada (regra nova TAREFA 32 item 1).
     """
+    # Sombra D_FUTURA com a data impressa no PDF de reserva (01/12) para
+    # satisfazer a trava data_divergente (senão daria data_divergente).
+    D_FUTURA = date(2026, 12, 1)
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
     Session = sessionmaker(bind=eng)
@@ -1252,6 +1282,9 @@ def test_caminho_real_concluido_mesmo_hash_ignorada(monkeypatch, tmp_path):
 
     Passa por _processar_edicao (pipeline real). Nao chama a montagem/LLM.
     """
+    # Sombra D_FUTURA com a data impressa no PDF de reserva (01/12) para
+    # satisfazer a trava data_divergente (senão daria data_divergente).
+    D_FUTURA = date(2026, 12, 1)
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(bind=eng, tables=[MissaModel.__table__, BlocoLiturgico.__table__])
     Session = sessionmaker(bind=eng)
