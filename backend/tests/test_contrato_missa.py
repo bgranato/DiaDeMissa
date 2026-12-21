@@ -134,3 +134,38 @@ def test_folheto_de_domingo_nao_vale_em_dia_de_semana():  # erro real: 08 a 12/0
 
 def test_folheto_da_data_certa_passa():
     assert conferir_data_do_folheto("13 de setembro de 2026", date(2026, 9, 13)) is None
+
+
+# --- 21/12: Natal e frase do leitor ---
+import json as _json
+
+_DIR = Path(__file__).resolve().parent / "fixtures" / "folhetos-arquivo"
+
+
+def test_frase_do_leitor_cortada_e_apontada():  # 12 missas saíam assim
+    m = _missa(blocos=[N(tipo="secao", titulo="Liturgia da Palavra",
+                         descricao="Na fragilidade do Menino de Belém, a Palavra de")]
+               + SECOES[0:1] + SECOES[2:] + LEITURAS)
+    assert "contrato_secoes" in _regras(m)
+
+
+def test_natal_tem_anuncio_antifona_e_frase_inteira():
+    r = montar_fase2((_DIR / "2026-12-24.pdf").read_bytes(), "2026-12-24")
+    blocos = r["missa_pydantic"].blocos
+    titulos = [b.titulo for b in blocos]
+    assert "Anúncio do Natal" in titulos and "Antífona da Entrada" in titulos
+    saud = next(b for b in blocos if b.titulo == "Saudação")
+    assert "Anúncio" not in saud.turnos[-1].texto
+    pal = next(b for b in blocos if b.tipo == "secao" and b.titulo == "Liturgia da Palavra")
+    assert pal.descricao.endswith("para nos salvar.")
+
+
+def test_salmo_igual_ao_gabarito_29_11():
+    gab = _json.loads((Path(__file__).resolve().parents[2] / "tmp-publicadas-producao"
+                       / "2026-11-29.json").read_text())
+    gab = gab.get("missa", gab)
+    esperado = next(b for b in gab["blocos"] if b["tipo"] == "salmo")
+    esperado = esperado.get("conteudo_estruturado", esperado)["estrofes"]
+    r = montar_fase2((_DIR / "2026-11-29.pdf").read_bytes(), "2026-11-29")
+    salmo = next(b for b in r["missa_pydantic"].blocos if b.tipo == "salmo")
+    assert salmo.model_dump()["estrofes"][:2] == esperado[:2]

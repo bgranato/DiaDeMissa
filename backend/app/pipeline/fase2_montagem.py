@@ -21,7 +21,13 @@ from pathlib import Path
 
 from app.pipeline.extract import extrair_texto_estruturado
 from app.pipeline.clean import limpar
+from app.pipeline.conferencia_pdf import (
+    linhas_de_conteudo, palavras_do_pdf, etapa_raspar, reinserir_faltantes,
+    _perda_montagem, etapa_hierarquizar, etapa_ortografia,
+    etapa_montar,
+)
 from app.pipeline.secao import (
+    titulos_pela_tipografia,
     dividir_em_secoes,
     corpo_da_secao,
     extrair_referencia_secao,
@@ -88,6 +94,22 @@ _CREDITO_CANTO = re.compile(
 
 
 _NUM_SALMO = re.compile(r"^\d+\s*\(\d+\)$")  # "84(85)": número do salmo
+
+
+def _estrofes_do_salmo(estrofes: list[list[str]]) -> list[list[str]]:
+    """Linhas de cada estrofe do salmo cortadas pelo asterisco (*), como nas
+    missas publicadas (gabarito 29/11). As quebras de linha do PDF não valem:
+    no Natal (24/12) "cantai ao" / "Senhor Deus" saía em duas linhas; em
+    outras datas a estrofe inteira saía numa linha só."""
+    novas = []
+    for est in estrofes:
+        corrido = " ".join(l.strip() for l in est if l and l.strip())
+        partes = [re.sub(r"[\s\u202f]+", " ", p).strip()
+                  for p in re.split(r"[\s\u202f]*\*[\s\u202f]*", corrido)]
+        partes = [p for p in partes if p]
+        if partes:
+            novas.append(partes)
+    return novas
 
 
 def _completar_refrao_estrofes(corpo, refrao, estrofes):
@@ -262,7 +284,8 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
             **base,
             "referencia": referencia,
             "refrao": [_sem_sigla_inicial(r) for r in refrao],
-            "estrofes": [[_sem_sigla_inicial(l) for l in est] for est in estrofes],
+            "estrofes": _estrofes_do_salmo(
+                [[_sem_sigla_inicial(l) for l in est] for est in estrofes]),
         }
     if tipo == "aclamacao":
         return {
@@ -808,16 +831,31 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         tmp_dir.rmdir()  # remove sozinho se ficou vazio; ignora se nao
     except OSError:
         pass
+    # ETAPAS (regra do produto, Bruno 21/12): cada etapa é conferida com o
+    # PDF e corrigida na mesma rodada: 1. raspar; 2. hierarquizar;
+    # 3. ortografia e espaços; 4. montar; 5. publicar (daily_pipeline).
+    ref_pdf = palavras_do_pdf(pdf_bytes)
     texto_limpo = limpar(texto_bruto)
+    texto_limpo, reg_raspar = etapa_raspar(texto_limpo, pdf_bytes, ref_pdf, limpar)
     # Ênclise quebrada na linha com hífen repetido: "saciar-" + "-nos",
     # "Alegrai-" + "-vos" -> "saciar-nos", "Alegrai-vos".
     texto_limpo = re.sub(r"(\w)-[ \t]*\n[ \t]*-(\w)", r"\1-\2", texto_limpo)
     texto_limpo = _capa_para_o_inicio(texto_limpo)
     texto_limpo = _secoes_na_ordem_do_numero(texto_limpo)
 
-    # 2. Secoes do folheto
-    secoes = dividir_em_secoes(texto_limpo)
+    # 2. Hierarquia: títulos conhecidos + títulos novos (numeração e
+    #    tipografia), conferida e corrigida (título grudado vira título).
+    extras_titulos = set(titulos_pela_tipografia(pdf_bytes))
+    secoes, reg_hier = etapa_hierarquizar(texto_limpo, extras_titulos,
+                                          dividir_em_secoes)
+    # 3. Ortografia e espaços pelo PDF; a hierarquia é refeita e conferida
+    #    de novo sobre o texto corrigido.
+    texto_limpo, reg_orto = etapa_ortografia(texto_limpo, ref_pdf)
+    if reg_orto["correcoes"]:
+        secoes, reg_hier = etapa_hierarquizar(texto_limpo, extras_titulos,
+                                              dividir_em_secoes)
     secao_por_id = {s.secao: s for s in secoes}
+    corpo_partes = linhas_de_conteudo("\n".join(s.corpo or "" for s in secoes))
 
     # 3. Cabecalho por codigo: data do parametro; resto do PDF.
     meta = extrair_metadados(texto_limpo) or {}
@@ -858,9 +896,22 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     ordem = 0
     divisor_atual: str | None = None
     vistos: set[str] = set()
+    sessao_anterior = None
+    marcados = 0
+
+    def _marcar(ate_sessao):
+        # cada bloco guarda de que parte do folheto veio (só na montagem)
+        nonlocal marcados
+        for b in blocos[marcados:]:
+            b.setdefault("_sid", ate_sessao)
+            b.setdefault("_ordem_pdf", getattr(ate_sessao, "inicio", -1))
+        marcados = len(blocos)
+
     for sessao in secoes:
+        _marcar(sessao_anterior)
+        sessao_anterior = sessao
         sid = sessao.secao
-        if sid in vistos and not sid.startswith("divisor_"):
+        if sid in vistos and not sid.startswith("divisor_") and sid not in ("generico", "aviso"):
             continue  # cabeçalho repetido (masthead em 2 colunas)
         vistos.add(sid)
         corpo_limpo = remover_marcacao_postura_linhas(
@@ -877,9 +928,20 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
                            "postura": None})
         if sid.startswith("divisor_"):
             divisor_atual = sessao.titulo
-            primeira = corpo_limpo.split("\n", 1)[0].strip() if corpo_limpo else ""
-            desc = re.sub(r"^(?:L|Anim)\.\s*", "", primeira) if re.match(
-                r"^(?:L|Anim)\.\s", primeira) else None
+            # Frase do leitor: a 1ª linha com "L."/"Anim." e as linhas que a
+            # continuam (21/12: no Natal ela quebrava em 2 linhas e saía
+            # cortada no meio: "... a Palavra de").
+            linhas_div = [l.strip() for l in (corpo_limpo or "").split("\n") if l.strip()]
+            desc = None
+            if linhas_div and re.match(r"^(?:L|Anim)\.\s", linhas_div[0]):
+                partes = [re.sub(r"^(?:L|Anim)\.\s*", "", linhas_div[0])]
+                for l in linhas_div[1:]:
+                    if re.match(r"^(?:[A-Z][a-z]{0,4}\.\s|\(|\d+\.\s)", l):
+                        break
+                    partes.append(l)
+                    if re.search(r"[.!?…”\"]$", l):
+                        break
+                desc = " ".join(partes).strip()
             ordem += 1
             blocos.append({"tipo": "secao", "ordem": ordem,
                            "titulo": sessao.titulo, "descricao": desc,
@@ -897,6 +959,27 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
                            "titulo": sessao.titulo, "postura": None,
                            "subtitulo": None, "referencia": ref,
                            "texto": _sem_sigla_inicial(txt)})
+            continue
+        if sid == "anuncio_natal":
+            # Proclamação do Natal: rubrica entre parênteses vira subtítulo;
+            # cada item "– ..." vira uma linha (as quebras de linha do PDF
+            # dentro de um item são juntadas).
+            itens: list[str] = []
+            rubrica = None
+            for l in [x.strip() for x in corpo_limpo.split("\n") if x.strip()]:
+                if rubrica is None and not itens and l.startswith("(") and l.endswith(")"):
+                    rubrica = l.strip("() ")
+                elif l.startswith(("–", "-", "—")) or not itens:
+                    itens.append(l)
+                else:
+                    itens[-1] += " " + l
+            if itens:
+                ordem += 1
+                blocos.append({"tipo": "oracao", "ordem": ordem,
+                               "numero_folheto": None, "secao": divisor_atual,
+                               "titulo": "Anúncio do Natal", "postura": None,
+                               "subtitulo": rubrica, "texto": "\n".join(itens),
+                               "resposta": None, "referencia": None})
             continue
         if sid == "antifona_mariana":
             txt = _texto_antifona_mariana(corpo_limpo)
@@ -927,6 +1010,35 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
                            "texto": sessao.titulo + ".",
                            "resposta": None, "referencia": None})
             continue
+        if sid == "aviso":
+            # Aviso/mensagem da comunidade impresso no fim do folheto: apêndice.
+            if corpo_limpo:
+                ordem += 1
+                blocos.append({"tipo": "oracao", "ordem": ordem,
+                               "numero_folheto": None, "secao": "apendice",
+                               "titulo": sessao.titulo, "postura": None,
+                               "subtitulo": None,
+                               "texto": "\n".join(l.strip() for l in corpo_limpo.split("\n") if l.strip()),
+                               "resposta": None, "referencia": None})
+            continue
+        if sid == "generico":
+            # Título que o código não conhecia (achado pela numeração ou pela
+            # tipografia): vira um bloco próprio com o texto do PDF, nunca é
+            # grudado na parte anterior. Com falas (P./T./L.) vira diálogo.
+            if not corpo_limpo:
+                continue
+            ordem += 1
+            if re.search(r"(?m)^(?:P|T|L|D|Pres|Anim)\.\s", corpo_limpo):
+                blocos.append(_bloco_dict(sessao, sid, "dialogo", None, ordem,
+                                          texto_limpo, nome_secao=divisor_atual))
+            else:
+                blocos.append({"tipo": "oracao", "ordem": ordem,
+                               "numero_folheto": None, "secao": divisor_atual,
+                               "titulo": sessao.titulo, "postura": None,
+                               "subtitulo": None,
+                               "texto": "\n".join(l.strip() for l in corpo_limpo.split("\n") if l.strip()),
+                               "resposta": None, "referencia": None})
+            continue
         if sid not in tipos:
             continue
         tipo, categoria = tipos[sid]
@@ -935,6 +1047,28 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         ordem += 1
         blocos.append(_bloco_dict(sessao, sid, tipo, categoria, ordem,
                                   texto_limpo, nome_secao=divisor_atual))
+
+    _marcar(sessao_anterior)
+
+    # 4b. Montar e comparar com o PDF; o que o folheto tem e a missa não tem
+    #     volta para o lugar (reinserir_faltantes) e a comparação roda de novo.
+    voltas_montar = [_perda_montagem({"etapa": "montar", "ok": True,
+                                      "inventadas": 0, "inventadas_amostra": []},
+                                     {"blocos": blocos}, corpo_partes)]
+    correcoes_montar: list[str] = []
+    for _volta in range(3):
+        if not voltas_montar[-1].get("linhas_faltando"):
+            break
+        blocos, cor = reinserir_faltantes(blocos, secoes, ORDEM_RITO)
+        if not cor:
+            break
+        correcoes_montar += cor
+        voltas_montar.append(_perda_montagem(
+            {"etapa": "montar", "ok": True, "inventadas": 0,
+             "inventadas_amostra": []}, {"blocos": blocos}, corpo_partes))
+    for b in blocos:
+        b.pop("_sid", None)
+        b.pop("_ordem_pdf", None)
 
     # 5. Montagem Pydantic validada.
     missa_pydantic = MissaSchema(
@@ -959,6 +1093,13 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     #     registrada no log e no revisao_json, para virar correção no código.
     missa_pydantic, pendencias_contrato, voltas_contrato = _laco_do_contrato(
         missa_pydantic, data, texto_limpo)
+    # 4. Montagem conferida com o PDF (palavra que não existe no PDF é
+    #    corrigida pela ortografia do PDF e conferida de novo).
+    missa_pydantic, reg_montar = etapa_montar(missa_pydantic, ref_pdf,
+                                              corpo_partes)
+    reg_montar["voltas"] += len(voltas_montar)
+    reg_montar["correcoes"] = correcoes_montar[:30] + reg_montar["correcoes"]
+    etapas_pdf = [reg_raspar, reg_hier, reg_orto, reg_montar]
 
     # 6. Verificador deterministico: zero achados = concluido.
     divergencias = 0
@@ -992,7 +1133,10 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
          "detalhe": getattr(a, "detalhe", "")}
         for a in achados_cobertura
     ] + [{"bloco": "(missa)", "regra": p["regra"], "detalhe": p["detalhe"]}
-         for p in pendencias_contrato]
+         for p in pendencias_contrato] + [{"bloco": "(PDF)", "regra": f"etapa_{e['etapa']}",
+           "detalhe": str({k: v for k, v in e["final"].items()
+                           if k not in ("etapa", "ok")})[:400]}
+          for e in etapas_pdf if not e["ok"]]
     # REGRA DO PRODUTO (Bruno, 17/12): NÃO EXISTE MISSA FORA DO AR. A montagem
     # nunca é abandonada: o contrato aponta, a correção ajusta e o contrato
     # confere de novo (_laco_do_contrato). O que ainda restar é PUBLICADO com a
@@ -1021,6 +1165,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
                 "voltas": voltas_contrato,
                 "pendencias": pendencias_contrato,
             },
+            "etapas_pdf": etapas_pdf,
             "fonte": "fase2_montagem.py",
         }
     }
@@ -1031,4 +1176,5 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         "revisao_json": revisao_json,
         "missa_pydantic": missa_pydantic,
         "texto_limpo": texto_limpo,
+        "palavras_pdf": ref_pdf,
     }

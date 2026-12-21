@@ -69,6 +69,26 @@ def conferir_contrato(missa) -> list[dict]:
     if faltam:
         v.append(_v("secoes", "faltam divisores: " + ", ".join(faltam)))
 
+    for b in missa.blocos:
+        if b.tipo == "secao" and getattr(b, "descricao", None) and \
+                not re.search(r"[.!?…”\")]$", b.descricao.strip()):
+            v.append(_v("secoes", f"frase do leitor cortada em {b.titulo}: "
+                                  f"...{b.descricao.strip()[-40:]}"))
+
+    # Comparar: nenhum bloco pode carregar dentro do texto o título de outra
+    # parte do rito (sinal de que a hierarquia não separou as partes).
+    from app.pipeline.secao import _classificar
+    for b in missa.blocos:
+        if b.tipo in ("secao", "canto", "leitura", "salmo"):
+            continue
+        for campo in ("texto", "subtitulo"):
+            for linha in str(getattr(b, campo, None) or "").split("\n"):
+                linha = linha.strip()
+                if 3 <= len(linha) <= 60 and re.match(r"^\d{1,2}\.\s", linha) \
+                        and _classificar(linha) is not None:
+                    v.append(_v("secoes", f"título '{linha}' grudado no bloco "
+                                          f"'{b.titulo}'"))
+
     leituras = [b for b in missa.blocos if b.tipo == "leitura"]
     if len(leituras) < 2:
         v.append(_v("leituras", f"só {len(leituras)} leitura(s); mínimo 2"))

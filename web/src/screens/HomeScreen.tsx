@@ -460,7 +460,7 @@ export const HomeScreen = ({ setScreen, missa, nome, estaAutenticado, onLogout }
             <span className="p-2 bg-brand-gold text-white rounded-xl flex-shrink-0">
               <Icon size={20} />
             </span>
-            <span className="ds-body-strong text-brand-gray-dark dark:text-brand-white truncate flex-1">
+            <span className="ds-body-strong text-left text-brand-gray-dark dark:text-brand-white truncate flex-1">
               {label}
             </span>
             <ArrowRight size={16} className="text-brand-slate flex-shrink-0" aria-hidden="true" />
