@@ -447,6 +447,7 @@ export const IgrejasScreen = ({ setScreen, estaAutenticado = true }: Props) => {
         {/* Lista */}
         {loading ? (
           <div className="text-center py-10">
+            {aba === 'buscar' && busca.trim() && <p className="text-brand-gray-dark/60 dark:text-brand-white/60 text-sm mb-2">Buscando…</p>}
             <div className="w-8 h-8 border-4 border-brand-gold border-t-transparent rounded-full animate-spin mx-auto" />
             {aba === 'proximas' && (
               <button
@@ -465,7 +466,9 @@ export const IgrejasScreen = ({ setScreen, estaAutenticado = true }: Props) => {
               {aba === 'salvas'
                 ? 'Você ainda não salvou nenhuma igreja. Use Buscar ou Próximas para encontrar.'
                 : aba === 'buscar'
-                  ? 'Digite um nome ou endereço para buscar.'
+                  ? busca.trim()
+                    ? `Nenhuma igreja encontrada para "${busca.trim()}".`
+                    : 'Digite um nome ou endereço para buscar.'
                   : 'Nenhuma igreja próxima encontrada.'}
             </p>
           </Card>

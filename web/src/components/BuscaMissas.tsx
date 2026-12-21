@@ -97,7 +97,7 @@ export function BuscaMissas({
           onChange={e => setApenasArqrio(e.target.checked)}
           className="rounded"
         />
-        Somente folheto Arquidiocese (domingos/solenidades)
+        Só domingos e solenidades
       </label>
 
       {buscando && (

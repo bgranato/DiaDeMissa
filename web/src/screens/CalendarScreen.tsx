@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react'
 import { motion } from 'motion/react'
 import { AppHeader, Card } from '../components/UI'
 import { BuscaMissas } from '../components/BuscaMissas'
-import { CheckCircle2, Clock, Play, BellPlus, BellOff, Hourglass } from 'lucide-react'
+import { CheckCircle2, Clock, Play, BellPlus, BellOff, Hourglass, ChevronRight } from 'lucide-react'
 import api from '../services/api'
 
 interface Props {
@@ -117,7 +117,10 @@ export const CalendarScreen = ({ setScreen, estaAutenticado = true }: Props) => 
     const temLembrete = !!(m.id && lembretes[m.id])
     const lembreteCarregando = lembreteEmAcao === m.data
     return (
-      <Card className={proxima ? 'ds-card-feature' : ''}>
+      <Card
+        className={proxima ? 'ds-card-feature' : 'cursor-pointer active:opacity-80 transition-opacity'}
+        onClick={!proxima ? () => abrirMissa(m.data) : undefined}
+      >
         <div className="flex items-start gap-4">
           <div className="text-center min-w-[52px] flex-shrink-0">
             <div className="ds-section-label">{mes}</div>
@@ -131,20 +134,23 @@ export const CalendarScreen = ({ setScreen, estaAutenticado = true }: Props) => 
           </div>
           {status === 'concluida' && <CheckCircle2 size={20} className="text-green-500 flex-shrink-0 mt-1" />}
           {status === 'em_progresso' && <Clock size={20} className="text-brand-gold flex-shrink-0 mt-1" />}
+          {!proxima && <ChevronRight size={18} className="text-brand-slate/40 flex-shrink-0 mt-1" />}
         </div>
-        <div className="flex items-center gap-2 mt-4 pt-3 border-t border-black/5 dark:border-white/5">
-          <button onClick={() => abrirMissa(m.data)} className="ds-btn ds-btn-primary flex-1 min-w-0">
-            <Play size={16} /><span className="truncate">Acompanhar</span>
-          </button>
-          {proxima && estaAutenticado && (
-            <button onClick={() => toggleLembrete(m)} disabled={lembreteCarregando}
-              title={temLembrete ? 'Remover lembrete' : 'Adicionar lembrete'}
-              className={`ds-btn flex-shrink-0 ${temLembrete ? 'ds-btn-secondary' : 'ds-btn-outline'}`}>
-              {temLembrete ? <BellOff size={16} /> : <BellPlus size={16} />}
-              <span className="hidden sm:inline">{lembreteCarregando ? '…' : (temLembrete ? 'Remover' : 'Lembrete')}</span>
+        {proxima && (
+          <div className="flex items-center gap-2 mt-4 pt-3 border-t border-black/5 dark:border-white/5">
+            <button onClick={() => abrirMissa(m.data)} className="ds-btn ds-btn-primary flex-1 min-w-0">
+              <Play size={16} /><span className="truncate">Acompanhar</span>
             </button>
-          )}
-        </div>
+            {estaAutenticado && (
+              <button onClick={() => toggleLembrete(m)} disabled={lembreteCarregando}
+                title={temLembrete ? 'Remover lembrete' : 'Adicionar lembrete'}
+                className={`ds-btn flex-shrink-0 ${temLembrete ? 'ds-btn-secondary' : 'ds-btn-outline'}`}>
+                {temLembrete ? <BellOff size={16} /> : <BellPlus size={16} />}
+                <span className="hidden sm:inline">{lembreteCarregando ? '…' : (temLembrete ? 'Remover' : 'Lembrete')}</span>
+              </button>
+            )}
+          </div>
+        )}
       </Card>
     )
   }

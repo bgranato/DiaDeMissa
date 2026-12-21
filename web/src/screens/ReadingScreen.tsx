@@ -10,7 +10,7 @@ import { deveExibirAvisoFolheto } from '../lib/avisoFolheto'
 import { destravarRolagem, travarRolagem } from '../lib/scrollLock'
 import { EXIBIR_CONVITES_DE_APOIO } from '../lib/recursos'
 import { tituloDuplicaTexto, ordenarBlocos, numeroFolhetoExibivel } from '../lib/blocoText'
-import { List as ListIcon, X, Check, RotateCcw, MessageCircleHeart, Info } from 'lucide-react'
+import { List as ListIcon, X, Check, RotateCcw, MessageCircleHeart } from 'lucide-react'
 
 interface Props {
   onBack: () => void
@@ -69,16 +69,6 @@ export const ReadingScreen = ({ onBack, onFinish, onRestricted, onFeedback, miss
 
   useEffect(() => { indiceAtualRef.current = currentIndex }, [currentIndex])
   useEffect(() => { missaDataRef.current = missaData }, [missaData])
-
-  // O aviso é uma div modal: enquanto estiver aberta, o roteiro não pode ser
-  // rolado ou acionado por trás dela. O travamento é por contador de
-  // referências, para não restaurar um overflow obsoleto quando outro modal
-  // (login, apoio) estiver saindo ao mesmo tempo.
-  useEffect(() => {
-    if (!avisoFolhetoVisivel) return
-    travarRolagem()
-    return destravarRolagem
-  }, [avisoFolhetoVisivel])
 
   // Roteiro (índice) e confirmação de reinício também são overlays: enquanto
   // abertos, o conteúdo da leitura atrás deles não pode rolar nem responder.
@@ -350,6 +340,7 @@ export const ReadingScreen = ({ onBack, onFinish, onRestricted, onFeedback, miss
             <button
               onClick={() => setShowReiniciar(true)}
               title="Reiniciar missa"
+              aria-label="Reiniciar missa"
               className="p-2 text-brand-text dark:text-slate-100 active:scale-90 transition-transform"
             >
               <RotateCcw size={22} />
@@ -357,6 +348,7 @@ export const ReadingScreen = ({ onBack, onFinish, onRestricted, onFeedback, miss
             <button
               onClick={() => setShowIndex(true)}
               title="Roteiro da missa"
+              aria-label="Roteiro da missa"
               className="p-2 text-brand-text dark:text-slate-100 active:scale-90 transition-transform"
             >
               <ListIcon size={24} />
@@ -364,39 +356,6 @@ export const ReadingScreen = ({ onBack, onFinish, onRestricted, onFeedback, miss
           </div>
         }
       />
-
-      <AnimatePresence>
-        {avisoFolhetoVisivel && (
-          <motion.div
-            className="fixed inset-0 z-[70] flex items-start justify-center overflow-y-auto overscroll-contain bg-brand-blue/65 px-3 py-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-[1px] sm:items-center sm:p-6"
-            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            role="dialog" aria-modal="true" aria-labelledby="aviso-folheto-titulo"
-          >
-            <motion.aside
-              className="relative w-full max-w-md rounded-[28px] border border-[#e5c96d] bg-[#fff6cf] p-5 pr-12 text-[#5b4611] shadow-2xl sm:p-6 sm:pr-14"
-              initial={{ y: -18, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -18, opacity: 0 }}
-              aria-label="Aviso sobre o roteiro da missa"
-            >
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#eacb72]/45 text-[#9a6810]">
-                <Info size={22} aria-hidden="true" />
-              </div>
-              <p className="mt-4 text-[10px] font-black uppercase tracking-[0.18em] text-[#9a6810]">AVISO</p>
-              <h2 id="aviso-folheto-titulo" className="mt-1 font-serif text-xl font-black text-[#5b4611]">Folheto litúrgico</h2>
-              <p className="mt-3 text-sm leading-relaxed">
-                Este conteúdo segue fielmente o folheto litúrgico da Arquidiocese. A celebração da sua paróquia pode ter homilia, cantos e orientações próprias.
-              </p>
-              <button
-                type="button"
-                onClick={() => setAvisoFolhetoVisivel(false)}
-                aria-label="Fechar aviso sobre o roteiro"
-                className="absolute right-3 top-3 rounded-full p-2 text-[#806016] transition hover:bg-[#eacb72]/50 hover:text-[#4e3907] focus:outline-none focus:ring-2 focus:ring-[#aa7918]"
-              >
-                <X size={20} aria-hidden="true" />
-              </button>
-            </motion.aside>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Navegação — BARRA FIXA NO RODAPÉ, acompanha o scroll. Atual grande e
           centralizado; vizinhos (passados/futuros) menores e mais apagados.
@@ -448,11 +407,31 @@ export const ReadingScreen = ({ onBack, onFinish, onRestricted, onFeedback, miss
             {missaTitulo && (
               <h1 className="ds-headline text-brand-blue dark:text-brand-white break-words">{missaTitulo}</h1>
             )}
-            {(missaCategoria || missaObservacoes) && (
-              <p className="ds-body-sm font-serif italic text-brand-slate dark:text-gray-300 break-words mt-1">
-                {[missaCategoria, missaObservacoes].filter(Boolean).join(' · ')}
+            {avisoFolhetoVisivel && (
+              <p className="ds-caption mt-1 flex items-center gap-1.5 text-brand-slate dark:text-gray-400 break-words">
+                <button
+                  type="button"
+                  onClick={() => setAvisoFolhetoVisivel(false)}
+                  aria-label="Fechar aviso sobre o roteiro"
+                  className="p-0.5 text-brand-gold hover:opacity-80 active:scale-90 transition-all flex-shrink-0"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+                Este conteúdo segue fielmente o folheto litúrgico da Arquidiocese. A celebração da sua paróquia pode ter homilia, cantos e orientações próprias.
               </p>
             )}
+            {missaObservacoes || (missaCategoria && missaCategoria !== 'Missa') ? (
+              <p className="ds-body-sm font-serif italic text-brand-slate dark:text-gray-300 break-words mt-1">
+                {[missaCategoria && missaCategoria !== 'Missa', missaObservacoes].filter(Boolean).join(' · ')}
+              </p>
+            ) : null}
+            <p className="ds-caption mt-2 flex items-center gap-1 text-brand-slate dark:text-gray-400 break-words">
+              <span className="text-brand-gold font-black">P = Padre</span> ·
+              <span className="text-brand-gold font-black">T = Todos</span> ·
+              <span className="text-brand-gold font-black">L = Leitor</span> ·
+              <span className="text-brand-gold font-black">V = Versículo</span> ·
+              <span className="text-brand-gold font-black">R = Refrão</span>
+            </p>
           </div>
         </div>
       )}

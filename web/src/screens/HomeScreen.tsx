@@ -1,10 +1,10 @@
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
-import { Card, LargeButton, AccessibilityControls, PrayingHandsIcon } from '../components/UI'
+import { Card, LargeButton, AccessibilityControls } from '../components/UI'
 import { ApoioBanner } from '../components/ApoioBanner'
 import { ApoioVoluntarioModal } from '../components/ApoioVoluntarioModal'
 import { EXIBIR_CONVITES_DE_APOIO } from '../lib/recursos'
-import { Play, Bell, ArrowRight, CheckCircle2, Calendar, ScrollText, Settings2, Church, Search, MapPin, X, User, CalendarClock, ChevronDown, LogOut, MessageCircleHeart } from 'lucide-react'
+import { Play, Bell, ArrowRight, List, CheckCircle2, Settings2, Church, Search, MapPin, X, User, CalendarClock, ChevronDown, LogOut, MessageCircleHeart } from 'lucide-react'
 import type { Missa } from '../types/missa'
 import type { Igreja } from '../types/igreja'
 import { minhasIgrejas, buscarIgrejas } from '../services/igrejas'
@@ -205,6 +205,7 @@ export const HomeScreen = ({ setScreen, missa, nome, estaAutenticado, onLogout }
           <button
             type="button"
             aria-label="Fechar menu da conta"
+            title="Fechar menu da conta"
             className="fixed inset-0 z-40 cursor-default"
             onClick={() => setShowMenuConta(false)}
           />
@@ -218,6 +219,7 @@ export const HomeScreen = ({ setScreen, missa, nome, estaAutenticado, onLogout }
               <button
                 type="button"
                 aria-label="Abrir menu da conta"
+                title="Abrir menu da conta"
                 aria-expanded={showMenuConta}
                 onClick={() => setShowMenuConta(!showMenuConta)}
                 className="absolute -right-2 top-1/2 z-50 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border border-brand-white bg-brand-blue text-white shadow-soft active:scale-90"
@@ -405,7 +407,6 @@ export const HomeScreen = ({ setScreen, missa, nome, estaAutenticado, onLogout }
               </div>}
             </div>
           </div>
-          <div className="absolute -bottom-10 -right-10 w-48 h-48 bg-brand-blue opacity-5 rounded-full blur-3xl" />
         </Card>
       ) : (
         <Card className="ds-card-feature ds-card-unavailable overflow-hidden relative">
@@ -446,34 +447,25 @@ export const HomeScreen = ({ setScreen, missa, nome, estaAutenticado, onLogout }
               </p>
             )}
           </div>
-          <div className="absolute -bottom-10 -right-10 w-48 h-48 bg-brand-blue opacity-5 rounded-full blur-3xl" />
         </Card>
       )}
 
-      <section className="flex flex-col gap-3">
-        <h4 className="ds-section-label text-center opacity-60">Explorar</h4>
-        <div className="grid grid-cols-2 gap-3">
-          {[
-            { id: 'igrejas-salvas', icon: Church, label: 'Minhas Igrejas', onClick: () => { localStorage.setItem('@igrejas_aba_inicial', 'salvas'); setScreen('igrejas') } },
-            { id: 'igrejas-buscar', icon: Search, label: 'Buscar Igreja', onClick: () => { localStorage.setItem('@igrejas_aba_inicial', 'buscar'); setScreen('igrejas') } },
-            { id: 'calendar', icon: Calendar, label: 'Agenda de Missas', onClick: () => setScreen('calendar') },
-            { id: 'history', icon: ScrollText, label: 'Minha Jornada', onClick: () => setScreen('history') },
-            { id: 'oracoes', icon: PrayingHandsIcon, label: 'Orações', onClick: () => setScreen('oracoes') },
-            estaAutenticado
-              ? { id: 'reminders', icon: Bell, label: 'Lembretes', onClick: () => setScreen('reminders') }
-              : { id: 'cadastro', icon: User, label: 'Cadastrar', onClick: () => setScreen('login') },
-          ].map(({ id, icon: Icon, label, onClick }) => (
-            <button key={id} onClick={onClick}
-              className="ds-card flex flex-col items-center gap-3 active:scale-[0.97] transition-transform min-w-0">
-              <span className="p-3 bg-brand-gold text-white rounded-2xl flex-shrink-0">
-                <Icon size={24} />
-              </span>
-              <span className="ds-body-strong text-brand-gray-dark dark:text-brand-white text-center break-words leading-tight">
-                {label}
-              </span>
-            </button>
-          ))}
-        </div>
+      <section className="flex flex-col gap-2">
+        {[
+          { id: 'jornada', icon: List, label: 'Minha Jornada', onClick: () => setScreen('history') },
+          { id: 'lembretes', icon: Bell, label: 'Lembretes', onClick: () => setScreen('reminders') },
+        ].map(({ id, icon: Icon, label, onClick }) => (
+          <button key={id} onClick={onClick}
+            className="flex items-center gap-3 px-4 py-3 rounded-xl border border-black/5 dark:border-white/5 bg-brand-white dark:bg-slate-800 active:opacity-80 transition-opacity">
+            <span className="p-2 bg-brand-gold text-white rounded-xl flex-shrink-0">
+              <Icon size={20} />
+            </span>
+            <span className="ds-body-strong text-brand-gray-dark dark:text-brand-white truncate flex-1">
+              {label}
+            </span>
+            <ArrowRight size={16} className="text-brand-slate flex-shrink-0" aria-hidden="true" />
+          </button>
+        ))}
       </section>
 
       <footer className="flex flex-wrap justify-center gap-x-4 gap-y-2 px-2 text-center text-xs font-semibold text-brand-slate/70 dark:text-brand-white/60">

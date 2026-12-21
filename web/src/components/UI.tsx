@@ -240,7 +240,7 @@ export const AppHeader = ({
       <div className="ds-container flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           {onBack && (
-            <button onClick={onBack} aria-label="Voltar"
+            <button onClick={onBack} aria-label="Voltar" title="Voltar"
               className="p-2 -ml-2 text-brand-gray-dark dark:text-brand-white active:scale-90 transition-transform flex-shrink-0">
               <ChevronLeft size={26} />
             </button>
@@ -258,6 +258,7 @@ export const AppHeader = ({
             <button
               onClick={() => setShowControls(!showControls)}
               title={showControls ? 'Fechar acessibilidade' : 'Acessibilidade'}
+              aria-label="Acessibilidade"
               className={`p-2.5 rounded-2xl shadow-soft border border-black/5 dark:border-white/5 active:scale-95 transition-all ${showControls ? 'bg-brand-gold text-white' : 'bg-brand-white dark:bg-slate-800 text-brand-blue dark:text-brand-gold'}`}
             >
               <Settings2 size={20} />

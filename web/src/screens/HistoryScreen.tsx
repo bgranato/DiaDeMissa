@@ -13,13 +13,13 @@ const STATUS_META: Record<HistoricoStatus, { label: string; Icon: typeof CheckCi
     Icon: CheckCircle2,
     iconClass: 'text-green-500',
     cardClass: 'border-l-4 border-green-500',
-    barClass: 'bg-green-500',
+    barClass: 'bg-brand-gold',
   },
   em_progresso: {
-    label: 'Em progresso',
+    label: 'Em andamento',
     Icon: Clock,
-    iconClass: 'text-brand-gold',
-    cardClass: 'border-l-4 border-brand-gold',
+    iconClass: 'text-brand-gray-dark/40',
+    cardClass: 'border-l-4 border-brand-gray opacity-70',
     barClass: 'bg-brand-gold',
   },
   nao_acompanhada: {
@@ -27,7 +27,7 @@ const STATUS_META: Record<HistoricoStatus, { label: string; Icon: typeof CheckCi
     Icon: CircleDashed,
     iconClass: 'text-brand-gray-dark/40',
     cardClass: 'border-l-4 border-brand-gray opacity-70',
-    barClass: 'bg-brand-gray',
+    barClass: 'bg-brand-gold',
   },
 }
 
@@ -67,6 +67,10 @@ export const HistoryScreen = ({ setScreen }: Props) => {
           historico.map(h => {
             const meta = STATUS_META[h.status] ?? STATUS_META.nao_acompanhada
             const { Icon } = meta
+            const dataFormatada = (() => {
+              const s = new Date(h.data + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })
+              return s.charAt(0).toUpperCase() + s.slice(1)
+            })()
 
             async function desfazer(e: MouseEvent) {
               e.stopPropagation()
@@ -90,9 +94,7 @@ export const HistoryScreen = ({ setScreen }: Props) => {
                     onClick={() => abrirMissa(h.data)}
                     className="flex-1 cursor-pointer active:opacity-70 transition-opacity"
                   >
-                    <p className="font-bold text-brand-blue dark:text-brand-gold capitalize">
-                      {new Date(h.data + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}
-                    </p>
+                    <p className="font-bold text-brand-blue dark:text-brand-gold">{dataFormatada}</p>
                     <p className="text-sm mt-1">{h.celebracao || 'Missa'}</p>
                   </div>
 

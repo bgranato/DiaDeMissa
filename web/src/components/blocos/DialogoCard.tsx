@@ -20,11 +20,6 @@ export function DialogoCard({ dialogo }: { dialogo: any }) {
   // a Consagração da OE tem várias falas "P" que precisam quebrar em parágrafos).
   const turnos: any[] = dialogo.turnos || []
 
-  // Coleta SÓ os papéis usados neste bloco pra mostrar a legenda contextual
-  const papeisUsados = Array.from(new Set(
-    turnos.map((t: any) => t.falante).filter((f: string) => f && f !== 'rubrica' && ESTILO_FALANTE[f])
-  )) as string[]
-
   return (
     <div className="px-3 sm:px-4 pb-3 pt-3 ds-stack-sm">
       {turnos.map((turno: any, i: number) => {
@@ -54,20 +49,6 @@ export function DialogoCard({ dialogo }: { dialogo: any }) {
           </div>
         )
       })}
-      {/* Legenda dinâmica — mostra só os papéis que aparecem neste bloco */}
-      {papeisUsados.length > 0 && (
-        <div className="flex gap-3 flex-wrap pt-2 mt-1 border-t border-slate-200 dark:border-slate-700 ds-caption text-slate-500">
-          {papeisUsados.map(p => {
-            const e = ESTILO_FALANTE[p]
-            return (
-              <span key={p} className="flex items-center gap-1.5">
-                <span className={`w-4 h-4 rounded-full ${e.bg} text-[9px] font-bold flex items-center justify-center`}>{e.label}</span>
-                = {e.nome}
-              </span>
-            )
-          })}
-        </div>
-      )}
     </div>
   )
 }
