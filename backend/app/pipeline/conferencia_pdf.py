@@ -205,7 +205,9 @@ def reordenar_continuacoes(texto: str) -> tuple[str, list[str]]:
         l = linhas[i].strip()
         ant = linhas[i - 1].strip()
         intruso = eh_expediente(ant) or _titulo_de_aviso(ant)
-        if l[:1].islower() and intruso:
+        # (o próprio expediente, como "www.arqrio.org.br", nunca é
+        # continuação: grudado numa frase, a limpeza apagaria a frase junto)
+        if l[:1].islower() and intruso and not eh_expediente(l):
             # fim da continuação: até o próximo título/expediente
             fim = i + 1
             while fim < len(linhas) and linhas[fim].strip() and not (

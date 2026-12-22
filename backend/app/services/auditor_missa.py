@@ -888,6 +888,11 @@ def _checar_referencia_no_fonte(missa: Missa, src_norm: str, achados: list[Achad
     zero, caso real Sl 84(85),9ab-10). Dobramos 'l'→'1' do LADO DA REFERÊNCIA
     apenas, nas duas pontas, pra casar sem afrouxar a checagem de palavras."""
     src_l1 = src_norm.replace("l", "1")
+    # Sigla do Salmo: o folheto às vezes imprime "SI" (i maiúsculo) no lugar
+    # de "Sl" ou omite a sigla antes do parêntese ("[(114(116A),5.6; SI 115...").
+    # Os números continuam obrigatórios; só a sigla do livro dos Salmos é ignorada.
+    _sem_sl = lambda x: re.sub(r"\b(sl|si|s1)\b ?", "", x)
+    src_sem_sl = _sem_sl(src_norm)
     for b in missa.blocos:
         ce = _ce(b)
         ref = ce.get("referencia")
@@ -900,6 +905,8 @@ def _checar_referencia_no_fonte(missa: Missa, src_norm: str, achados: list[Achad
             continue
         if rn.replace("l", "1") in src_l1:
             continue  # só artefato 'l'→'1' da extração do PDF
+        if b.tipo == "salmo" and len(_sem_sl(rn)) >= 4 and _sem_sl(rn) in src_sem_sl:
+            continue
         achados.append(Achado(
             SEV_ALTA, b.ordem, b.titulo or "", b.tipo,
             "referencia_fora_do_folheto",

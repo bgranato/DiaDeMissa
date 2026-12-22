@@ -16,6 +16,10 @@ def test_missa_sem_nenhum_defeito_do_catalogo(pdf):
     r = montar_fase2(pdf.read_bytes(), pdf.stem[:10])
     achados = detectar(r["missa_pydantic"])
     assert achados == [], achados[:5]
+    # e nenhuma pendência da conferência (auditor, léxico, etapas do PDF):
+    # é o que a remontagem na VPS conta como "com falha ou pendência"
+    pend = r["revisao_json"]["conferencia"]["pendencias_publicadas"]
+    assert pend == [], pend[:5]
 
 
 def test_detectores_pegam_os_defeitos_do_catalogo():
