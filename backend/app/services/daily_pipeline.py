@@ -493,8 +493,25 @@ def _processar_edicao(db, data_alvo: date, html: str, *, forcar: bool, verificad
                 fonte_url=(fonte_celular.url if fonte_celular else None),
                 revisao_json=resultado_fase2["revisao_json"],
             )
+            # 5. Publicar e comparar: relê o que ficou gravado e confere com a
+            #    missa montada e com o PDF; se divergir, grava de novo (1 vez)
+            #    e confere outra vez. O que restar vira pendência.
+            reg_pub = _conferir_publicada(db, missa_db.id, resultado_fase2)
+            if reg_pub and not reg_pub["ok"]:
+                missa_db = persistir_missa(
+                    db, resultado_fase2["missa_pydantic"], pdf_hash=h,
+                    fonte_url=(fonte_celular.url if fonte_celular else None),
+                    revisao_json=resultado_fase2["revisao_json"],
+                )
+                reg_pub = _conferir_publicada(db, missa_db.id, resultado_fase2)
             pendencias = ((resultado_fase2.get("revisao_json") or {})
                           .get("conferencia") or {}).get("pendencias_publicadas") or []
+            if reg_pub and not reg_pub["ok"]:
+                pendencias = list(pendencias) + [{
+                    "bloco": "(publicada)", "regra": "etapa_publicar",
+                    "detalhe": str({k: v for k, v in reg_pub.items()
+                                    if k in ("diferente_da_montada",
+                                             "inventadas_amostra")})[:400]}]
             logger.info(
                 "Missa %s gravada pela FASE 2 (sem LLM), id=%s, divergencias=%s, "
                 "status=%s", iso, missa_db.id, len(pendencias),
@@ -592,6 +609,26 @@ def _motivo_geral(resultados: list[dict]) -> str:
     for r in resultados:
         contagem[r.get("status", "?")] = contagem.get(r.get("status", "?"), 0) + 1
     return f"{len(resultados)} edição(ões): " + ", ".join(f"{v}x {k}" for k, v in sorted(contagem.items()))
+
+
+def _conferir_publicada(db, missa_id: int, resultado_fase2: dict) -> dict | None:
+    """Etapa 5: a missa gravada (blocos do banco) é a montada, palavra por
+    palavra, e continua conferindo com o PDF."""
+    try:
+        from app.models.missa import BlocoLiturgico
+        from app.pipeline.conferencia_pdf import comparar_publicada
+        db.expire_all()
+        blocos = (db.query(BlocoLiturgico)
+                  .filter(BlocoLiturgico.missa_id == missa_id)
+                  .order_by(BlocoLiturgico.ordem).all())
+        publicada = {"blocos": [b.conteudo_estruturado or {} for b in blocos]}
+        reg = comparar_publicada(publicada, resultado_fase2["missa_pydantic"],
+                                 resultado_fase2.get("palavras_pdf") or [])
+        logger.info("Missa id=%s etapa publicar: ok=%s", missa_id, reg["ok"])
+        return reg
+    except Exception:
+        logger.exception("Etapa publicar: falha ao conferir missa id=%s", missa_id)
+        return None
 
 
 def _alertar_pendencias(db, iso: str, pendencias: list) -> None:
