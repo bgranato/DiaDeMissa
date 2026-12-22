@@ -21,11 +21,52 @@ from pathlib import Path
 
 from app.pipeline.extract import extrair_texto_estruturado
 from app.pipeline.clean import limpar
-from app.pipeline.conferencia_pdf import (
-    linhas_de_conteudo, palavras_do_pdf, etapa_raspar, reinserir_faltantes,
-    _perda_montagem, etapa_hierarquizar, etapa_ortografia,
-    etapa_montar,
-)
+# conferencia_pdf e' o modulo da TAREFA 76; nao existe na versao 75.
+# Sem ele, a montagem FASE 2 ainda roda: as etapas de conferencia contra o
+# PDF ficam indisponiveis (registradas como pendencia), mas nada quebra.
+try:
+    from app.pipeline.conferencia_pdf import (
+        linhas_de_conteudo, palavras_do_pdf, etapa_raspar, reinserir_faltantes,
+        _perda_montagem, etapa_hierarquizar, etapa_ortografia,
+        etapa_montar,
+    )
+except ImportError:  # pragma: no cover - somente quando conferencia_pdf esta ausente
+    def palavras_do_pdf(pdf_bytes: bytes) -> list[str]:
+        return []
+
+    def etapa_raspar(texto, pdf_bytes, ref, limpar):
+        return texto, {"etapa": "raspar", "ok": False, "voltas": 1,
+                       "correcoes": [],
+                       "final": {"ok": False,
+                                "motivo": "conferencia_pdf_indisponivel"}}
+
+    def etapa_hierarquizar(texto, extras, dividir):
+        extras = extras if isinstance(extras, set) else set(extras or ())
+        secoes = dividir(texto, extras)
+        return secoes, {"etapa": "hierarquizar", "ok": True, "voltas": 1,
+                        "correcoes": [], "final": {"ok": True}}
+
+    def etapa_ortografia(texto, ref):
+        return texto, {"etapa": "ortografia", "ok": False, "voltas": 1,
+                       "correcoes": [],
+                       "final": {"ok": False,
+                                "motivo": "conferencia_pdf_indisponivel"}}
+
+    def linhas_de_conteudo(corpo: str) -> list[list[str]]:
+        return []
+
+    def reinserir_faltantes(blocos, secoes, ordem_rito):
+        return blocos, []
+
+    def _perda_montagem(r: dict, missa, corpo=None) -> dict:
+        return r
+
+    def etapa_montar(missa, ref, corpo=None):
+        return missa, {"etapa": "montar", "ok": False, "voltas": 1,
+                       "correcoes": [],
+                       "final": {"ok": False,
+                                "motivo": "conferencia_pdf_indisponivel"}}
+
 from app.pipeline.secao import (
     titulos_pela_tipografia,
     dividir_em_secoes,
