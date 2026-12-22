@@ -24,8 +24,12 @@ def _norm(p: str) -> str:
     return p
 
 
+_MARCA_REPETICAO = re.compile(r"\(\s*(\d+\s*x|bis)\s*\)", re.I)
+
+
 def palavras(texto: str) -> list[str]:
     texto = unicodedata.normalize("NFC", texto or "")
+    texto = _MARCA_REPETICAO.sub(" ", texto)
     return [_norm(m.group(0)) for m in _PALAVRA.finditer(texto)]
 
 
@@ -186,12 +190,56 @@ def _registro(etapa: str, voltas: list[dict], correcoes: list[str]) -> dict:
             "final": final}
 
 
+def reordenar_continuacoes(texto: str) -> tuple[str, list[str]]:
+    """Ordem de leitura (correção da etapa 1, GLOBAL): em página de colunas a
+    extração às vezes põe a continuação de uma frase DEPOIS de outro bloco
+    (ex.: fim da última estrofe do Canto Final depois do expediente). Uma
+    linha que começa com minúscula logo após um título, expediente ou linha
+    fechada é uma continuação órfã: volta para depois da última linha
+    inacabada que ficou antes desse bloco intruso."""
+    from app.pipeline.secao import eh_expediente, _titulo_de_aviso
+    linhas = texto.split("\n")
+    correcoes: list[str] = []
+    i = 1
+    while i < len(linhas):
+        l = linhas[i].strip()
+        ant = linhas[i - 1].strip()
+        intruso = eh_expediente(ant) or _titulo_de_aviso(ant)
+        if l[:1].islower() and intruso:
+            # fim da continuação: até o próximo título/expediente
+            fim = i + 1
+            while fim < len(linhas) and linhas[fim].strip() and not (
+                    eh_expediente(linhas[fim]) or _titulo_de_aviso(linhas[fim])
+                    or re.match(r"^\d+\.\s+[A-ZÀ-Ú]", linhas[fim])):
+                fim += 1
+            alvo = None
+            for k in range(i - 1, max(0, i - 80), -1):
+                lk = linhas[k].strip()
+                if lk and not re.search(r"[.!?:;”\")\]]$", lk) and \
+                        not eh_expediente(lk) and not _titulo_de_aviso(lk) and \
+                        not re.match(r"^\d\d/", lk) and k < i - 1:
+                    # a linha seguinte ao alvo tem de ser título/expediente/calendário
+                    prox = linhas[k + 1].strip()
+                    if _titulo_de_aviso(prox) or eh_expediente(prox):
+                        alvo = k
+                        break
+            if alvo is not None:
+                bloco = [x.strip() for x in linhas[i:fim]]
+                linhas[alvo] = linhas[alvo].rstrip() + " " + bloco[0]
+                linhas[alvo + 1:alvo + 1] = bloco[1:]
+                del linhas[i + len(bloco) - 1 + 0: fim + len(bloco) - 1]
+                correcoes.append(f"continuação recolocada: {bloco[0][:40]}")
+                continue
+        i += 1
+    return "\n".join(linhas), correcoes
+
+
 def etapa_raspar(texto: str, pdf_bytes: bytes, ref: list[str],
                  limpar) -> tuple[str, dict]:
     """1. Raspar e comparar. Correção: se faltar texto, raspa de novo pela
     ordem de leitura do PDF e fica com a raspagem que mais se aproxima dele."""
+    texto, correcoes = reordenar_continuacoes(texto)
     voltas = [comparar("raspar", texto, ref)]
-    correcoes: list[str] = []
     if not voltas[-1]["ok"]:
         import fitz
         doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -213,6 +261,8 @@ def conferir_hierarquia(secoes, texto: str) -> dict:
     grudados: list[str] = []
     for s in secoes:
         cobertas.update(range(s.inicio, s.fim))
+        if s.secao == "aviso":
+            continue  # apêndice (Rosário, Via-Sacra) tem a numeração própria
         for ln in (s.corpo or "").split("\n")[0:]:
             ln = ln.strip()
             if re.match(r"^\d{1,2}\.\s", ln) and len(ln) <= 60 \
@@ -278,7 +328,14 @@ def _corrigir_strings(x, ref, correcoes):
 
 
 _MARCACAO = re.compile(
-    r"^\s*(?:[A-Z][a-z]{0,3}\.\s+|\d+\s*[.)]\s+|refr[ãa]o\s*:?\s*)", re.I)
+    r"^\s*(?:[A-Z][a-z]{0,3}\.\s+|(?:CP|CC|[1-4]C)\.\s+|[PTL]\s+(?=[A-ZÀ-Ú])|"
+    r"\d+\s*[.)]\s+|refr[ãa]o\s*:?\s*)", re.I)
+# linhas que a montagem tira de propósito: crédito de canto, só aleluias/amém
+_NAO_E_CONTEUDO = re.compile(
+    r"^[\s(\[]*(L\.|M\.)\s*(e\s*M\.)?\s*:|^[(\[]?\s*L\.?\s*:|"
+    r"[(\[]\s*(L\.|M\.)\s*(e\s*M\.)?\s*:[^)\]]*[)\]]|"
+    r"^[\s,.!]*((am[ée]m|aleluia)[\s,.!]*)+$|"
+    r"\b(ANO \d+|LT\.\s?\d+)\b.*\|.*\b(BRANCO|VERDE|ROXO|VERMELHO|ROSA)\b", re.I)
 _POSTURA = re.compile(r"\((?:de p[ée]|sentados?|de joelhos|em p[ée])[^)]*\)", re.I)
 
 
@@ -288,8 +345,10 @@ _SO_PALAVRA = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]+(?:[-'’][A-Za-zÀ-ÖØ-öø
 def palavras_sem_numero(texto: str) -> list[str]:
     """Palavras sem números (número de versículo vem grudado no PDF)."""
     texto = unicodedata.normalize("NFC", texto or "")
+    texto = _MARCA_REPETICAO.sub(" ", texto)
     # versículo com letra ("4b Moisés", "20c Cristo") e número de versículo
     texto = re.sub(r"\d+[a-d](?=[\s:,.;]+[A-ZÀ-ÖØ-Þ])", " ", texto)
+    texto = re.sub(r"\d+[b-d](?=(se|seu|sua|sobre)\b)", " ", texto)
     texto = re.sub(r"\d+", " ", texto)
     return [_norm(m.group(0)) for m in _SO_PALAVRA.finditer(texto)
             if m.group(0) not in ("b", "c", "d")]
@@ -311,10 +370,14 @@ def linhas_de_conteudo(corpo: str) -> list[list[str]]:
     palavras (rubricas curtas, rodapé) não entram na conta."""
     out = []
     for ln in (corpo or "").split("\n"):
-        if EXPEDIENTE.search(ln):
+        if EXPEDIENTE.search(ln) or _NAO_E_CONTEUDO.search(ln.strip()):
             continue
+        # o que a limpeza tira de propósito sai também da comparação
+        ln = re.sub(r"\s*LT\.\s?\d+\s*\|.*?\b(BRANCO|VERDE|ROXO|VERMELHO|ROSA|ROSÁCEO)\b", " ", ln)
+        ln = re.sub(r"(?<![\w])(CP|CC|[1-4]C|D|Pres)\.\s+", " ", ln)
         ln = _POSTURA.sub(" ", ln)
         ln = _MARCACAO.sub("", ln)
+        ln = re.sub(r"(\s*(Am[ée]m[.!]?\s*)?(Aleluia[\s,!.]*)+)$", "", ln, flags=re.I)
         ws = palavras_sem_numero(ln)
         if len(ws) >= 3:
             out.append(ws)
@@ -383,6 +446,7 @@ def _faltam(linhas: list[str], montada: str) -> list[bool]:
         ln2 = _MARCACAO.sub("", _POSTURA.sub(" ", ln))
         ws = palavras_sem_numero(ln2)
         out.append(len(ws) >= 3 and not EXPEDIENTE.search(ln)
+                   and not _NAO_E_CONTEUDO.search(ln.strip())
                    and (" " + " ".join(ws) + " ") not in montada)
     return out
 
@@ -432,7 +496,10 @@ def reinserir_faltantes(blocos: list[dict], secoes, ordem_rito) -> tuple[list[di
             if dela:
                 k = dela[-1]
                 b = blocos[k]
-                antes_de_tudo = not any(not f for f in falta[:ini])
+                # nenhuma linha de conteúdo (3+ palavras) já usada antes
+                antes_de_tudo = not any(
+                    (not f) and len(palavras_sem_numero(linhas[j])) >= 3
+                    for j, f in enumerate(falta[:ini]))
                 if b.get("tipo") == "canto":
                     refrao, estrofes = _parse_refrao_estrofes(txt)
                     b["estrofes"] = list(b.get("estrofes") or []) + (
@@ -455,16 +522,14 @@ def reinserir_faltantes(blocos: list[dict], secoes, ordem_rito) -> tuple[list[di
                         pos = 0
                     b["texto"] = "\n".join(partes[:pos] + grupo + partes[pos:])
                     correcoes.append(f"{b.get('titulo')}: {len(grupo)} linha(s) recolocada(s)")
-                elif antes_de_tudo and not b.get("subtitulo") and len(txt) <= 200:
+                elif antes_de_tudo and not b.get("subtitulo") and len(txt) <= 200 \
+                        and not re.search(r"[.!?]$", txt.strip()) \
+                        and not re.fullmatch(r"(?i)[\s,.!]*(am[ée]m|aleluia)[\s,.!aleluiam]*", txt):
+                    # título impresso antes do texto (ex.: nome do Prefácio)
                     b["subtitulo"] = " ".join(grupo)
                     correcoes.append(f"{b.get('titulo')}: subtítulo recolocado")
-                else:
-                    novo = {"tipo": "oracao", "ordem": 0, "numero_folheto": None,
-                            "secao": b.get("secao"), "titulo": b.get("titulo"),
-                            "postura": None, "subtitulo": None, "texto": txt,
-                            "resposta": None, "referencia": None, "_sid": s}
-                    blocos.insert(k + 1, novo)
-                    correcoes.append(f"{b.get('titulo')}: trecho recolocado em bloco")
+                # Nos outros casos NÃO cria bloco novo: um pedaço solto virando
+                # bloco foi a causa de defeitos (22/12). Fica como pendência.
                 continue
             # parte sem bloco
             pos = 0
@@ -498,3 +563,41 @@ def reinserir_faltantes(blocos: list[dict], secoes, ordem_rito) -> tuple[list[di
     for i, b in enumerate(blocos, 1):
         b["ordem"] = i
     return blocos, correcoes
+
+
+# ---------------------------------------------------------------------------
+# Limpeza final GLOBAL dos textos da missa (todos os blocos, todos os campos)
+# ---------------------------------------------------------------------------
+_CAMPOS_FIXOS = {"tipo", "secao", "postura", "categoria", "falante",
+                 "referencia", "_sid", "_ordem_pdf"}
+
+
+def _limpar_texto(x: str) -> str:
+    # espaço invisível (NBSP) e espaços finos viram espaço comum
+    x = re.sub(r"[\xa0\u2009\u202f]", " ", x)
+    # sinal de repetição do folheto: "//: refrão ://" -> "refrão (2x)"
+    x = re.sub(r"//:\s*(.+?)\s*:?//+", r"\1 (2x)", x)
+    x = re.sub(r"\s*//:\s*", " ", x)
+    x = re.sub(r"\s*:?//+\s*", " ", x)
+    # verso que termina em barra e continua na linha de baixo: fica " / "
+    x = re.sub(r"\s*/\s*\n\s*(?=\S)", " / ", x)
+    # barra solta no começo ou no fim da linha (separador de verso sem verso)
+    x = re.sub(r"(?m)^\s*/\s*|\s*/\s*$", "", x)
+    # cabeçalho/rodapé de página do folheto de São Paulo no meio do texto
+    x = re.sub(r"\s*LT\.\s?\d+\s*\|.*?\b(BRANCO|VERDE|ROXO|VERMELHO|ROSA|ROSÁCEO)\b", "", x)
+    # sigla de livro bíblico impressa em maiúsculas ("1RS 21,1-16; SL 5; MT 5")
+    x = re.sub(r"\b([1-3]?)(RS|SM|CR|SL|MT|MC|LC|JO|AT|RM|COR|GL|EF|FL|CL|TS|TM|TT|HB|TG|PD|PE|AP|GN|EX|LV|NM|DT|JS|JZ|RT|NE|TB|JT|EST|MQ|IS|JR|LM|BR|EZ|DN|OS|JL|AM|AB|JN|NA|HC|SF|AG|ZC|ML|SB|PR|ECLO|ECL|CT|JÓ)(?=\s\d)",
+               lambda m: m.group(1) + m.group(2)[0] + m.group(2)[1:].lower(), x)
+    x = re.sub(r"[ \t]{2,}", " ", x)
+    return x.strip()
+
+
+def limpar_textos(obj):
+    if isinstance(obj, str):
+        return _limpar_texto(obj)
+    if isinstance(obj, list):
+        out = [limpar_textos(i) for i in obj]
+        return [i for i in out if i != ""] if all(isinstance(i, str) for i in obj) else out
+    if isinstance(obj, dict):
+        return {k: (v if k in _CAMPOS_FIXOS else limpar_textos(v)) for k, v in obj.items()}
+    return obj

@@ -41,8 +41,11 @@ def limpar(texto: str) -> str:
     # "Ex 19,2-6a" ou "Jo 15,26b.27a" NÃO viram ordinal (6ª/27ª) — o dígito vem
     # colado a vírgula/hífen/ponto. Ordinais soltos ("10o Domingo", "1a Carta"),
     # precedidos de espaço/início, continuam sendo convertidos.
-    texto = re.sub(r"(?<![\d.,\-])(\d+)o(?=\W|$)", r"\1º", texto)
-    texto = re.sub(r"(?<![\d.,\-])(\d+)a(?=\W|$)", r"\1ª", texto)
+    # Só é ordinal se o que vem depois for palavra com maiúscula ou hífen
+    # ("1a Carta", "2a-FEIRA", "10o Domingo"). Seguido de minúscula é a letra
+    # do versículo ("27a uma virgem", "3a ponto de desejar") e fica como está.
+    texto = re.sub(r"(?<![\d.,\-])(\d+)o(?=[ \t]+[A-ZÀ-Ú]|-|$)", r"\1º", texto, flags=re.M)
+    texto = re.sub(r"(?<![\d.,\-])(\d+)a(?=[ \t]+[A-ZÀ-Ú]|-|$)", r"\1ª", texto, flags=re.M)
     # A extração às vezes mis-codifica a LETRA do versículo como ordinal
     # ("Jo 15,26b.27ª" no lugar de "27a"). Reverte SÓ dígito+ª/º seguido de
     # pontuação/fim — não toca ordinais reais ("1ª Leitura", "10º Domingo",

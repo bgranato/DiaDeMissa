@@ -286,6 +286,12 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
         }
         if auto is not None:
             resumo["auto_atualizacao"] = auto
+        # Conferência diária das missas publicadas que os usuários vão abrir
+        # (hoje até +14 dias) com os detectores do catálogo. Defeito -> e-mail
+        # só ao admin. Nunca derruba o pipeline.
+        # (só no modo automático do dia; remontagem e scripts não disparam)
+        if data_referencia is None and not forcar:
+            resumo["defeitos_publicados"] = conferir_missas_publicadas(db, hoje)
         if len(resultados) == 1:
             resumo.update({k: v for k, v in resultados[0].items() if k not in resumo})
         logger.info("Pipeline diário [%s] concluído: status=%s", modo, resumo["status"])
@@ -629,6 +635,41 @@ def _conferir_publicada(db, missa_id: int, resultado_fase2: dict) -> dict | None
     except Exception:
         logger.exception("Etapa publicar: falha ao conferir missa id=%s", missa_id)
         return None
+
+
+def conferir_missas_publicadas(db, hoje: date, dias: int = 14,
+                               alertar: bool = True) -> dict:
+    """Roda os detectores de defeito nas missas publicadas de ``hoje`` até
+    ``hoje + dias`` (o que o usuário vai abrir). Retorna {data: [classes]}."""
+    from datetime import timedelta
+    try:
+        from app.models.missa import BlocoLiturgico
+        from app.pipeline.detectores import detectar
+        achados: dict[str, list] = {}
+        missas = (db.query(MissaModel)
+                  .filter(MissaModel.data >= hoje,
+                          MissaModel.data <= hoje + timedelta(days=dias))
+                  .all())
+        for m in missas:
+            blocos = (db.query(BlocoLiturgico)
+                      .filter(BlocoLiturgico.missa_id == m.id)
+                      .order_by(BlocoLiturgico.ordem).all())
+            dados = {"descricao": getattr(m, "descricao", None),
+                     "titulo_celebracao": getattr(m, "celebracao", None),
+                     "blocos": [b.conteudo_estruturado or {} for b in blocos]}
+            d = detectar(dados)
+            if d:
+                achados[m.data.isoformat()] = d
+        if achados and alertar:
+            for iso, d in achados.items():
+                _alertar_pendencias(db, iso, [
+                    {"bloco": x["bloco"], "regra": f"defeito_{x['classe']}",
+                     "detalhe": x["trecho"]} for x in d])
+        logger.info("Conferência das missas publicadas: %d com defeito", len(achados))
+        return {k: sorted({x["classe"] for x in v}) for k, v in achados.items()}
+    except Exception:
+        logger.exception("Falha na conferência das missas publicadas")
+        return {"erro": ["conferencia_falhou"]}
 
 
 def _alertar_pendencias(db, iso: str, pendencias: list) -> None:

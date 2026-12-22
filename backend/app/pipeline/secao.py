@@ -254,6 +254,11 @@ _EXPEDIENTE = re.compile(
     re.I)
 
 
+_LINHA_DE_AVISO = re.compile(
+    r"\b\d{1,2}h(\d\d)?\s*(às|-|–)\s*\d|\bAv\.\s|\(21\)\s?\d|"
+    r"^(Segunda|Terça|Quarta|Quinta|Sexta|Sábado|Domingo)(-feira)?,\s*\d{1,2}\s+de\s", re.I)
+
+
 def eh_expediente(linha: str) -> bool:
     return bool(_EXPEDIENTE.search(linha or ""))
 
@@ -275,31 +280,76 @@ def _separar_avisos(secoes: list, linhas: list[str]) -> list:
     if ult is None:
         return secoes
     novas = list(secoes[:ult])
+    em_apendice = False
+    atual = None
     for s in secoes[ult:]:
-        if s.secao not in _PARTES_FINAIS:
+        # Depois do primeiro aviso/apêndice (ex.: "ROSÁRIO", "VIA-SACRA"), as
+        # partes numeradas que aparecem ("1. Acolhida", "3. Bênção Final") são
+        # do apêndice, não do rito: entram no apêndice como linhas.
+        absorver = em_apendice and s.secao not in ("leituras_semana", "antifona_mariana")
+        if not absorver and s.secao in ("leituras_semana", "antifona_mariana"):
             novas.append(s)
+            atual = None
             continue
         ini_corpo = s.fim - len(s.corpo.split("\n")) if s.corpo else s.fim
-        corte = None
-        for i in range(max(s.inicio + 2, ini_corpo + 1), s.fim):
+        corte = s.inicio if absorver else None
+        for i in range(max(s.inicio + 2, ini_corpo + 1), s.fim if corte is None else 0):
             if eh_expediente(linhas[i]) or _titulo_de_aviso(linhas[i]):
                 corte = i
                 break
+            if _LINHA_DE_AVISO.search(linhas[i]):
+                # aviso com data/hora/endereço: começa no título curto acima
+                # ("Próximo encontro" / "Sábado, 8 de agosto – 08h às 16h30")
+                corte = i
+                ant = linhas[i - 1].strip()
+                if i - 1 > ini_corpo and len(ant.split()) <= 4 and \
+                        not re.search(r"[.!?:;,/]$", ant):
+                    corte = i - 1
+                break
         if corte is None:
             novas.append(s)
+            atual = None
             continue
-        corpo = "\n".join(linhas[s.inicio + 1:corte]).strip()
-        novas.append(Sessao(secao=s.secao, titulo=s.titulo,
-                            texto="\n".join(linhas[s.inicio:corte]), corpo=corpo,
-                            inicio=s.inicio, fim=corte, titulo_pdf=s.titulo_pdf))
-        atual = None
+        em_apendice = True
+        # Título em maiúsculas que FECHA um quadro (é a última linha da parte):
+        # o texto do quadro está logo acima dele, sem barras de verso nem
+        # número de estrofe ("Círculos / Bíblicos / Escolas de amor...").
+        if not absorver and _titulo_de_aviso(linhas[corte]) and not any(
+                linhas[j].strip() for j in range(corte + 1, s.fim)):
+            k = corte - 1
+            while k > ini_corpo + 1 and linhas[k].strip() and "/" not in linhas[k] \
+                    and not re.match(r"^\s*(\d+\.|REFR)", linhas[k]):
+                k -= 1
+            if k < corte - 1:
+                corte = k + 1
+        if not absorver:
+            corpo = "\n".join(linhas[s.inicio + 1:corte]).strip()
+            novas.append(Sessao(secao=s.secao, titulo=s.titulo,
+                                texto="\n".join(linhas[s.inicio:corte]), corpo=corpo,
+                                inicio=s.inicio, fim=corte, titulo_pdf=s.titulo_pdf))
+            atual = None
+        recentes: list[str] = []
         for i in range(corte, s.fim):
             ln = linhas[i].strip()
             if not ln or eh_expediente(ln):
                 continue
+            # Cartaz com texto em camadas (sombra): a mesma linha repetida
+            # ("OUTUBRO" / "OUTUBRO", "MÊS DAS" / "MISSÕES" duas vezes) e
+            # pedaço que é começo da linha seguinte ("UM" + "UM EM CRISTO").
+            prox = linhas[i + 1].strip() if i + 1 < s.fim else ""
+            if ln.lower() in recentes or (ln.isupper() and len(ln) < 12 and
+                                          prox.upper().startswith(ln + " ")):
+                if atual is not None:
+                    atual.append(i)
+                continue
+            recentes = (recentes + [ln.lower()])[-4:]
             if _titulo_de_aviso(ln) and atual is not None and not atual[2] \
-                    and atual[1] != "Avisos":
-                atual[1] = atual[1] + " " + ln  # título em 2+ linhas
+                    and atual[1] != "Avisos" and len((atual[1] + " " + ln).split()) <= 8:
+                # título em 2+ linhas; sem repetir a palavra da junção
+                ant_ws, ws_ = atual[1].split(), ln.split()
+                if ant_ws and ws_ and ant_ws[-1].strip(",").lower() == ws_[0].strip(",").lower():
+                    ws_ = ws_[1:]
+                atual[1] = " ".join(ant_ws + ws_)
             elif _titulo_de_aviso(ln):
                 atual = [i, ln, []]
                 novas.append(atual)
@@ -310,6 +360,8 @@ def _separar_avisos(secoes: list, linhas: list[str]) -> list:
                 atual[2].append(ln)
             atual.append(i)  # última linha usada (cobertura da parte)
     out = []
+    prefixo: list[str] = []
+    prefixo_lin: list[int] = []
     pendente = None  # título sem texto: vai junto com o título seguinte
     for x in novas:
         if isinstance(x, list):
@@ -322,6 +374,27 @@ def _separar_avisos(secoes: list, linhas: list[str]) -> list:
             if not corpo:
                 pendente = (i, tit, max([i] + usadas) + 1)
                 continue
+            # aviso de poucas palavras (anúncio solto: "Volume 1 Livro do
+            # Catequizando") vai junto do aviso anterior
+            if prefixo and corpo:
+                corpo = prefixo + corpo
+                usadas = list(usadas) + prefixo_lin
+                i = min([i] + prefixo_lin)
+                prefixo, prefixo_lin = [], []
+            if len(" ".join(corpo)) < 60 and not (out and getattr(out[-1], "secao", "") == "aviso"):
+                # primeiro aviso curto: vai para o começo do próximo aviso
+                prefixo = ([tit] if tit != "Avisos" else []) + corpo
+                prefixo_lin = [i] + list(usadas)
+                continue
+            if len(" ".join(corpo)) < 60 and out and getattr(out[-1], "secao", "") == "aviso":
+                a_ = out[-1]
+                extra = ([tit] if tit != "Avisos" else []) + corpo
+                out[-1] = Sessao(secao="aviso", titulo=a_.titulo,
+                                 texto=a_.texto + "\n" + "\n".join(extra),
+                                 corpo=(a_.corpo + "\n" + "\n".join(extra)).strip(),
+                                 inicio=a_.inicio, fim=max([a_.fim, i + 1] + [u + 1 for u in usadas]),
+                                 titulo_pdf=a_.titulo_pdf)
+                continue
             ws = tit.split()
             if len(ws) % 2 == 0 and ws[:len(ws) // 2] == ws[len(ws) // 2:]:
                 tit = " ".join(ws[:len(ws) // 2])  # título impresso 2 vezes
@@ -332,7 +405,24 @@ def _separar_avisos(secoes: list, linhas: list[str]) -> list:
                               fim=max([i] + usadas) + 1,
                               titulo_pdf=tit))
         else:
+            if pendente:
+                # título sem texto antes de outra parte: é a frase final do
+                # aviso anterior (ex.: "FREQUENTE ESSA ESCOLA!")
+                k = next((n for n in range(len(out) - 1, -1, -1)
+                          if out[n].secao == "aviso"), None)
+                if k is not None:
+                    a_ = out[k]
+                    out[k] = Sessao(secao=a_.secao, titulo=a_.titulo,
+                                    texto=a_.texto + "\n" + pendente[1],
+                                    corpo=(a_.corpo + "\n" + pendente[1]).strip(),
+                                    inicio=a_.inicio, fim=max(a_.fim, pendente[2]),
+                                    titulo_pdf=a_.titulo_pdf)
+                    pendente = None
             out.append(x)
+    if prefixo:  # aviso curto sem outro aviso depois: fica como está
+        out.append(Sessao(secao="aviso", titulo="Avisos", texto="\n".join(prefixo),
+                          corpo="\n".join(prefixo), inicio=min(prefixo_lin),
+                          fim=max(prefixo_lin) + 1, titulo_pdf=""))
     if pendente and out:  # título solto no fim: vira linha do último aviso
         ult = out[-1]
         out[-1] = Sessao(secao=ult.secao, titulo=ult.titulo,
@@ -402,8 +492,8 @@ _REFERENCIA_TOKEN_RE = re.compile(
 )
 _REFERENCIA_INICIO_RE = re.compile(
     r"(?:Cf\.\s*)?(?:Gn|Ex|Lv|Nm|Dt|Jos|Jz|Rt|1Sm|2Sm|1Rs|2Rs|1Cr|2Cr|Esd|Ne|"
-    r"Tb|Jd|Est|1Mc|2Mc|J[oó]|Sl|Prov|Ecl|Ct|Sab|Eclo|Is|Jr|Lm|Ez|Dn|Os|Jl|"
-    r"Am|Ob|Jn|Mq|Na|Hc|Sof|Ag|Zc|Ml|Mt|Mc|Lc|Jo|At|Rm|1Cor|2Cor|Gl|Ef|Fl|Cl|"
+    r"Tb|Jd|Est|1Mc|2Mc|J[oó]|Sl|Prov|Pr|Ecl|Ct|Sab|Sb|Eclo|Is|Jr|Lm|Br|Ez|Dn|Os|Jl|"
+    r"Am|Ob|Jn|Mq|Na|Hc|Sof|Sf|Ag|Zc|Ml|Mt|Mc|Lc|Jo|At|Rm|1Cor|2Cor|Gl|Ef|Fl|Cl|"
     r"1Ts|2Ts|1Tm|2Tm|Tt|Fm|Hb|Tg|1Pe|2Pe|1Pd|2Pd|1Jo|2Jo|3Jo|Jd|Ap)\s+\d",
     re.IGNORECASE,
 )
@@ -430,12 +520,35 @@ def extrair_referencia_secao(texto_limpo: str, secao: str) -> str | None:
     texto = texto_da_secao(texto_limpo, secao) or ""
     for tok in _REFERENCIA_TOKEN_RE.findall(texto):
         t = _desencaixa_referencia(tok).strip()
+        # parênteses em volta da referência inteira: "(Sl 102(103),1-2 (R. 8))"
+        while t.startswith("(") and t.endswith(")") and t.count("(") == t.count(")"):
+            t = t[1:-1].strip()
         if not t:
             continue
         if re.match(r"(?:L\.\s*e\s*M\.|L\.|M\.)\s*:", t):
             continue  # crédito de canto "(L.: ... | M.: ...)", não referência
         if _REFERENCIA_INICIO_RE.search(t):
             return t
+    # Salmo com a referência sem o "Sl" ou com "SI" no lugar de "Sl"
+    # ("84(85)", "[(114(116A),5.6; SI 115,10-11 (R. 114,9)]"): é salmo.
+    # Devolve a referência tal como aparece no folheto: só acrescenta "Sl "
+    # quando o próprio impresso já traz o prefixo; caso contrário "84(85)" não
+    # bateria com o folheto-fonte na cobertura de referência.
+    if secao and "salmo" in secao:
+        for linha in texto.split("\n")[1:4]:
+            m = re.match(r"^[\[(\s]*(?:S[lI]\s*)?(\d{1,3}\s*\(\d{1,3}[A-Z]?\).*?)[\])\s]*$", linha.strip())
+            if m:
+                ref = re.sub(r"\bSI\b", "Sl", m.group(1)).strip()
+                ref += ")" * max(0, ref.count("(") - ref.count(")"))
+                if re.search(r"\bS[lI]\s", linha.strip()):
+                    return "Sl " + ref
+                return ref
+    # Referência impressa sem parênteses numa linha própria logo abaixo do
+    # título: "Mt 13,1-23 (mais breve 13,1-9)".
+    for linha in texto.split("\n")[1:4]:
+        linha = linha.strip().lstrip("‘'’“")
+        if _REFERENCIA_INICIO_RE.match(linha) and len(linha) <= 70:
+            return linha
     return None
 
 

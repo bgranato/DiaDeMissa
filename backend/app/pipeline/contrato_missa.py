@@ -79,7 +79,8 @@ def conferir_contrato(missa) -> list[dict]:
     # parte do rito (sinal de que a hierarquia não separou as partes).
     from app.pipeline.secao import _classificar
     for b in missa.blocos:
-        if b.tipo in ("secao", "canto", "leitura", "salmo"):
+        if b.tipo in ("secao", "canto", "leitura", "salmo") or \
+                getattr(b, "secao", None) == "apendice":
             continue
         for campo in ("texto", "subtitulo"):
             for linha in str(getattr(b, campo, None) or "").split("\n"):

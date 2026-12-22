@@ -23,7 +23,7 @@ from app.pipeline.extract import extrair_texto_estruturado
 from app.pipeline.clean import limpar
 from app.pipeline.conferencia_pdf import (
     linhas_de_conteudo, palavras_do_pdf, etapa_raspar, reinserir_faltantes,
-    _perda_montagem, etapa_hierarquizar, etapa_ortografia,
+    _perda_montagem, limpar_textos, etapa_hierarquizar, etapa_ortografia,
     etapa_montar,
 )
 from app.pipeline.secao import (
@@ -90,7 +90,7 @@ def _numero_folheto(sessao) -> int | None:
 
 
 _CREDITO_CANTO = re.compile(
-    r"\(\s*(?:L\.\s*e\s*M\.|L\.|M\.)\s*:[^)]*\)\s*\n?")
+    r"[(\[]\s*(?:L\.\s*e\s*M\.|L\.|M\.)\s*:[^)\]]*[)\]]\s*\n?")
 
 
 _NUM_SALMO = re.compile(r"^\d+\s*\(\d+\)$")  # "84(85)": número do salmo
@@ -155,11 +155,16 @@ def remover_marcacao_postura_linhas(corpo: str) -> str:
 # "10ab", "6a A mulher") só conta se depois vier MAIÚSCULA, aspas ou espaço;
 # senão a letra é da palavra ("21convencido", "11assim", "13aguardando").
 _NUM_VERSICULO = re.compile(
-    r"(?:(?<=\s)|(?<=^)|(?<=[:;]))"
+    r"(?:(?<=\s)|(?<=^)|(?<=[:;\[“\"‘«(]))"
     r"(\d{1,3}(?:[a-d]{1,2}(?=[\sA-ZÁÉÍÓÚÂÊÔÃÕÇ“\"‘«])|"
     r"(?=[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç“\"‘«])))")
 _CONCLUSAO = re.compile(
     r"[–-]?\s*(Palavra do Senhor\.|Palavra da Salva[çc][ãa]o\.)\s*$")
+
+
+_SO_REFERENCIA_LEITURA = re.compile(
+    r"^[‘'’“]?(Cf\.\s*)?[1-3]?\s?[A-Z][a-zçéó]{0,4}\s+\d+\s*,\s*[\dabcd.\-–,;]+"
+    r"(\s*\([^()]*\))*\s*$")
 
 
 def _partes_da_leitura(corpo: str):
@@ -167,7 +172,37 @@ def _partes_da_leitura(corpo: str):
     Livro..." ou o diálogo do Evangelho), versículos numerados, conclusão
     ("Palavra do Senhor.") e resposta ("Graças a Deus."). Tudo do PDF."""
     corpo = re.sub(r"(?<=\s)=\s+", "", corpo)  # cruz "✠" extraída como "="
+    corpo = corpo.replace("✠ ", "")
     linhas = [l.strip() for l in corpo.split("\n") if l.strip()]
+    # Regra global: linha que é só referência/rubrica entre parênteses
+    # ("‘(Jó 19,1.23-27a) (Sentados)", "Mt 13,1-23 (mais breve 13,1-9)")
+    # não é texto da leitura.
+    while linhas and (re.fullmatch(r"[‘'’“]?(\([^()]*(\([^()]*\))?[^()]*\)\s*)+", linhas[0])
+                      or _SO_REFERENCIA_LEITURA.match(linhas[0])):
+        linhas.pop(0)
+    # Introdução quebrada em duas linhas pela coluna do PDF: junta.
+    #  - Evangelho: "P. ... segundo" + "Mateus." ; "T. Glória" fecha o diálogo
+    #  - Leitura:   "Leitura da Primeira Carta de São Paulo aos" + "Coríntios"
+    juntas: list[str] = []
+    for l in linhas:
+        ant = juntas[-1] if juntas else ""
+        if ant and not re.match(r"^([PTLD]\.|\d)", l) and (
+                re.match(r"^[PT]\.\s.*[^.!?:]$", ant)
+                or (re.match(r"^Leitura\b.*[^.!?:]$", ant) and len(l.split()) <= 4
+                    and not re.search(r"\d|:", l))):
+            juntas[-1] = ant + " " + l
+        else:
+            juntas.append(l)
+    linhas = juntas
+    # "Leitura do livro do Êxodo. Naqueles dias..." (São Paulo): separa.
+    if linhas and re.match(r"^Leitura\b", linhas[0]):
+        m0 = re.match(r"^(Leitura\b[^.]{5,110}\.)\s+(\S.*)$", linhas[0])
+        if m0:
+            linhas[0:1] = [m0.group(1).rstrip("."), m0.group(2)]
+    # letra do versículo colada em palavra minúscula: "31bse Deus" -> "31b se Deus"
+    linhas = [re.sub(r"(?<![\w,])(\d{1,3}[b-d])(?=(se|seu|sua|sobre)\b)",
+                     r"\1 ", l) for l in linhas]
+    corpo = "\n".join(linhas)
     resposta = None
     if linhas and re.match(r"^T\.\s", linhas[-1]):
         resposta = re.sub(r"^T\.\s*", "", linhas.pop())
@@ -180,6 +215,14 @@ def _partes_da_leitura(corpo: str):
     partes = _NUM_VERSICULO.split(texto)
     intro_bruto = partes[0].strip()
     versiculos = []
+    # sinal de abertura colado antes do número ("“25Vós", "[1Jesus") passa
+    # para o versículo que ele abre
+    for i in range(0, len(partes) - 2, 2):
+        m_ab = re.search(r"([\[“\"‘«(])\s*$", partes[i])
+        if m_ab:
+            partes[i] = partes[i][:m_ab.start()]
+            partes[i + 2] = m_ab.group(1) + partes[i + 2].lstrip()
+    intro_bruto = partes[0].strip()
     for i in range(1, len(partes) - 1, 2):
         num, txt = partes[i], partes[i + 1].strip()
         if not txt:
@@ -194,16 +237,19 @@ def _partes_da_leitura(corpo: str):
         if l in intro_bruto and not sobra and (
                 re.match(r"^(Leitura|Início|In[íi]cio|[PT]\.\s)", l)):
             intro_linhas.append(l)
+            # o diálogo do Evangelho termina na resposta "Glória a vós, Senhor."
+            if re.match(r"^T\.\s*Glória a vós, Senhor", l):
+                break
         else:
             break
     intro = "\n".join(intro_linhas) or None
     resto = intro_bruto
     for l in intro_linhas:
         resto = resto.replace(l, "", 1)
-    resto = re.sub(r"(?:^|\s)[PTL]\.\s*$", "", resto.strip()).strip()
-    resto = re.sub(r"^[PTL]\.\s*", "", resto).strip()
+    resto = re.sub(r"(?:^|\s)[PTLD]\.\s*$", "", resto.strip()).strip()
+    resto = re.sub(r"^[PTLD]\.\s*", "", resto).strip()
     for v in versiculos:
-        v["texto"] = re.sub(r"\s+[PTL]\.$", "", v["texto"]).strip()
+        v["texto"] = re.sub(r"\s+[PTLD]\.$", "", v["texto"]).strip()
     if versiculos and resto:
         versiculos[0]["texto"] = resto + " " + versiculos[0]["texto"]
     elif not versiculos:
@@ -230,6 +276,15 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
     # falso-positivo `titulo_fora_do_folheto` do auditor.
     _titulo_chave = re.sub(r"\s+", " ", (titulo or "").strip().lower())
     _pdf0 = re.sub(r"\s*\(.*$", "", (getattr(sessao, "titulo_pdf", "") or "")).strip()
+    # Título quebrado em duas linhas pela coluna ("Oração Eucarística sobre a"
+    # + "Reconciliação II"): junta a 2ª linha.
+    _l2 = ((sessao.texto or "").split("\n") + ["", ""])[1].strip()
+    if _pdf0 and (re.search(r"\b(a|o|as|os|de|do|da|dos|das|e|para|sobre|com|em|à|ao)$", _pdf0)
+                  or re.fullmatch(r"[A-ZÀ-Ú][\wÀ-ú]+(\s[\wÀ-ú]+){0,2}\s[IVX]+", _l2)
+                  or re.fullmatch(r"([A-ZÀ-Ú][\wÀ-ú]+\s?){1,3}", _l2)) \
+            and _l2 and len(_l2) <= 40 and _l2[:1].isupper() and not re.search(r"[.!?:]$", _l2) \
+            and not re.match(r"^[PTL]\.\s|^\(", _l2):
+        _pdf0 = _pdf0 + " " + _l2
     if _pdf0 and len(_pdf0) >= 4 and not _titulo_chave.startswith(_pdf0.lower()) \
             and re.sub(r"\s+", " ", _pdf0.lower()) in \
             re.sub(r"\s+", " ", texto_limpo.lower()):
@@ -246,10 +301,13 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
         _pdf = re.sub(r"\s*\(.*$", "", _pdf).strip()  # tira "(Advento | MR...)"
         _primeira = (titulo.split()[0] if titulo.split() else "")
         if _pdf and len(_pdf) >= 5 and re.sub(r"\s+", " ", _pdf.lower()) in \
-                re.sub(r"\s+", " ", texto_limpo.lower()) and \
-                not _titulo_chave.startswith(_pdf.lower()):  # truncado: "Primeira Leitu"
-            # Título como impresso no PDF (ex.: "CANTO DE ABERTURA"), só com a
-            # 1ª letra maiúscula: "Canto de abertura".
+                re.sub(r"\s+", " ", texto_limpo.lower()):
+            # Título como impresso no folheto (ex.: "CANTO DE ABERTURA"), só com a
+            # 1ª letra maiúscula: "Canto de abertura". O cabeçalho pode vir
+            # truncado pelo pdfplumber (ex. "5. Primeira Leitu"): usa o que
+            # está na fonte, que é o que a cobertura confere, em vez de
+            # reduzir ao primeiro fragmento ("Primeira"), que soaria como
+            # título cortado.
             titulo = _pdf[:1].upper() + _pdf[1:].lower()
         elif _primeira and len(re.sub(r"\s+", " ", _primeira.strip().lower())) >= 5:
             titulo = _primeira
@@ -308,12 +366,24 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
                 if _ref and not referencia:
                     referencia = _ref.group(1).strip()
                 continue
-            versos.append(_sem_sigla_inicial(_t))
+            if _SO_REFERENCIA.match(_t):
+                referencia = referencia or _t
+                continue
+            # linha que é só aleluias (São Paulo imprime o refrão sem rótulo)
+            if re.fullmatch(r"(Aleluia[\s,!.]*)+", _t, re.I):
+                if not refrao_ac:
+                    refrao_ac.append(_t)
+                continue
+            versos.append(_sem_sigla_inicial(re.sub(r"^\d+\.\s+", "", _t)))
+        versiculo = " ".join(versos)
+        # aleluias cantados no fim do versículo pertencem ao refrão
+        versiculo = re.sub(r"(\s*(Amém[.!]?\s*)?(Aleluia[\s,!.]*)+)$", "",
+                           versiculo, flags=re.I).strip()
         return {
             **base,
             "referencia": referencia,
             "refrao": [" ".join(refrao_ac)] if refrao_ac else ["Aleluia"],
-            "versiculo": "\n".join(versos),
+            "versiculo": versiculo,
         }
     if tipo == "oracao":
         return {
@@ -525,7 +595,8 @@ def _limpar_titulo(titulo: str | None) -> str | None:
     if not titulo:
         return titulo
     t = re.sub(r"\s*[–-]?\s*Ano Jubilar.*$", "", titulo, flags=re.I).strip()
-    t = re.sub(r"\s+(Solenidade|Festa|Mem[óo]ria)$", "", t, flags=re.I).strip()
+    t = re.sub(r"\s*[–-]?\s+(Solenidade|Festa|Mem[óo]ria)$", "", t, flags=re.I).strip()
+    t = re.sub(r"\s*[–\-,]+$", "", t).strip()
     return t or titulo
 
 
@@ -578,10 +649,15 @@ def _texto_leituras_semana(corpo: str) -> str | None:
     for l in [x.strip() for x in corpo.split("\n") if x.strip()]:
         if not saida and not re.match(r"^\d{1,2}/", l):
             continue
-        if saida and not re.search(r"\d", l):
+        # linha sem número pode ser só a continuação ("Goretti, virgem e" /
+        # "mártir: Os 2,16..."); para no título em maiúsculas seguinte
+        if saida and not re.search(r"\d", l) and (
+                l.isupper() or re.search(r"[.!?]$", l)):
             break
         saida.append(l)
     txt = " ".join(saida).strip()
+    txt = re.sub(r"(\w)-\s+(\w)", lambda m: m.group(1) + m.group(2)
+                 if m.group(2).islower() else m.group(0), txt)
     return txt or None
 
 
@@ -1104,6 +1180,8 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     for b in blocos:
         b.pop("_sid", None)
         b.pop("_ordem_pdf", None)
+    # Limpeza final global: repetição "//: ://", NBSP, barra solta.
+    blocos = [limpar_textos(b) for b in blocos]
 
     # 5. Montagem Pydantic validada.
     missa_pydantic = MissaSchema(
@@ -1135,6 +1213,10 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     reg_montar["voltas"] += len(voltas_montar)
     reg_montar["correcoes"] = correcoes_montar[:30] + reg_montar["correcoes"]
     etapas_pdf = [reg_raspar, reg_hier, reg_orto, reg_montar]
+    # Catálogo de defeitos (22/12): os detectores rodam em TODA montagem.
+    # Defeito achado não bloqueia: vira pendência (e-mail só ao admin).
+    from app.pipeline.detectores import detectar
+    defeitos = detectar(missa_pydantic)
 
     # 6. Verificador deterministico: zero achados = concluido.
     divergencias = 0
@@ -1171,7 +1253,9 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
          for p in pendencias_contrato] + [{"bloco": "(PDF)", "regra": f"etapa_{e['etapa']}",
            "detalhe": str({k: v for k, v in e["final"].items()
                            if k not in ("etapa", "ok")})[:400]}
-          for e in etapas_pdf if not e["ok"]]
+          for e in etapas_pdf if not e["ok"]] + [
+        {"bloco": d["bloco"], "regra": f"defeito_{d['classe']}", "detalhe": d["trecho"]}
+        for d in defeitos]
     # REGRA DO PRODUTO (Bruno, 17/12): NÃO EXISTE MISSA FORA DO AR. A montagem
     # nunca é abandonada: o contrato aponta, a correção ajusta e o contrato
     # confere de novo (_laco_do_contrato). O que ainda restar é PUBLICADO com a
@@ -1201,6 +1285,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
                 "pendencias": pendencias_contrato,
             },
             "etapas_pdf": etapas_pdf,
+            "defeitos": defeitos,
             "fonte": "fase2_montagem.py",
         }
     }

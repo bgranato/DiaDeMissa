@@ -656,9 +656,9 @@ def estruturar(texto_limpo: str) -> Missa:
             while i < len(linhas):
                 prox = linhas[i]
                 pl = prox.lower()
-                # Para no rodapé editorial / leituras da semana
+                # Para no rodapé editorial / leituras da semana / oração própria do dia
                 if any(p in pl for p in ["leituras da semana", "editora", "portal da", "publicação",
-                        "publicacao", "rua benjamin"]):
+                        "publicacao", "rua benjamin", "oração para o", "oracao para o"]):
                     break
                 texto_mar += " " + prox
                 i += 1
@@ -766,10 +766,12 @@ def estruturar(texto_limpo: str) -> Missa:
             while i < len(linhas):
                 prox = linhas[i]
                 pl = prox.lower()
-                # Para no rodapé editorial
+                # Para no rodapé editorial ou nos blocos seguintes (leituras da semana etc.)
                 if any(p in pl for p in ["editora nossa senhora", "portal da", "publicação",
                         "publicacao", "rua benjamin", "com aprovação", "com aprovacao",
-                        "cantos selecionados", "ceps:", "tel.:", "www.arqrio"]):
+                        "cantos selecionados", "ceps:", "tel.:", "www.arqrio",
+                        "leituras da semana", "semana eucarística", "semana eucaristica",
+                        "rito para apagar"]):
                     break
                 # Linha "(Inspirada em ...)" entre parênteses vira subtítulo
                 if subtitulo_oc is None and re.match(r"^\(.+\)$", prox.strip()):
@@ -1098,6 +1100,15 @@ def _extrair_turnos(linhas: list[str]) -> list[dict]:
     de versos (`/`) que vêm do layout em colunas do PDF.
     """
     turnos: list[dict] = []
+    # Regra global: a fala seguinte pode vir na mesma linha depois do ponto
+    # ("Amém. D. Abençoe-vos..."; São Paulo: "... CP. Na verdade, ...").
+    # Siglas de celebrante (CP, CC, 1C..4C, Pres.) e de diácono (D.) são
+    # falas do presidente/ministro: viram "P".
+    _quebradas: list[str] = []
+    for linha in linhas:
+        _quebradas += re.split(
+            r"(?:(?<=[.!?…])|(?<=\bou))\s+(?=(?:CP|CC|[1-4]C|D|P|T|L|Pres)\.\s+[A-ZÀ-Ú“])", linha)
+    linhas = [re.sub(r"^(?:CP|CC|[1-4]C|D|Pres)\.\s+", "P. ", l.strip()) for l in _quebradas]
     for linha in linhas:
         linha = linha.strip()
         if not linha:
@@ -1106,7 +1117,8 @@ def _extrair_turnos(linhas: list[str]) -> list[dict]:
         if linha.startswith("(") and linha.endswith(")"):
             turnos.append({"falante": "rubrica", "texto": linha.strip("()")})
             continue
-        m = re.match(r"^([PTLVR])\.\s*(.*)", linha)
+        m = re.match(r"^([PTLVR])\.\s*(.*)", linha) or \
+            re.match(r"^([PTL])\s+([A-ZÀ-Ú].*)", linha)  # sigla sem ponto: "P Orai"
         if m:
             turnos.append({"falante": m.group(1), "texto": m.group(2).strip()})
         elif turnos:
