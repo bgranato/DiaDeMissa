@@ -929,6 +929,21 @@ def _checar_numero_titulo_vs_fonte(missa: Missa, src_norm: str, achados: list[Ac
             continue
         if tn in src_norm or tn in src_sem_num:
             continue
+        # Título cortado no próprio folheto ("5. Primeira Leitu"): a montagem
+        # mostra o nome inteiro da parte. Vale se o começo do título (pelo
+        # menos 70% dele) está no fonte como cabeçalho numerado.
+        corte = len(tn) - 1
+        achou = False
+        # só corte DENTRO da última palavra ("leitu" de "leitura"); cortar
+        # uma palavra inteira ("IV" -> "") seria aceitar outro título
+        inicio_ultima = tn.rfind(" ") + 2
+        while corte >= max(8, int(len(tn) * 0.7), inicio_ultima + 1):
+            if re.search(r"\b\d+\.?\s*" + re.escape(tn[:corte]) + r"(?![a-zà-ú])", src_norm):
+                achou = True
+                break
+            corte -= 1
+        if achou:
+            continue
         achados.append(Achado(
             SEV_ALTA, b.ordem, b.titulo or "", b.tipo,
             "titulo_fora_do_folheto",

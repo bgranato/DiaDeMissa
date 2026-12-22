@@ -73,6 +73,12 @@ def detectar(missa: dict) -> list[dict]:
         if t in ("Primeira", "Segunda", "Oração", "Canto", "Leitura") or \
                 re.search(r"\b(a|de|do|da|e|ao|à)$", t):
             a("titulo_cortado", t)
+        _wt = t.lower().split()
+        for canon in _TITULO_RITO:
+            _wc = canon.lower().split()
+            if _wt and len(_wt) == len(_wc) and _wt[:-1] == _wc[:-1] and \
+                    _wc[-1].startswith(_wt[-1]) and _wc[-1] != _wt[-1]:
+                a("titulo_cortado", t, canon)
         textos = _textos(b)
         for x in textos:
             if "\xa0" in x:

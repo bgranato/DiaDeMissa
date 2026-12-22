@@ -311,6 +311,12 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
             titulo = _pdf[:1].upper() + _pdf[1:].lower()
         elif _primeira and len(re.sub(r"\s+", " ", _primeira.strip().lower())) >= 5:
             titulo = _primeira
+        # Palavra final cortada no próprio folheto ("Primeira Leitu"): mesmo
+        # número de palavras e a última é começo da palavra do nome da parte.
+        _wp, _wc = _pdf.lower().split(), _titulo_chave.split()
+        if _wp and len(_wp) == len(_wc) and _wp[:-1] == _wc[:-1] and \
+                len(_wp[-1]) >= 3 and _wc[-1].startswith(_wp[-1]) and _wc[-1] != _wp[-1]:
+            titulo = sessao.titulo or titulo
     base = {
         "ordem": ordem,
         "tipo": tipo,
