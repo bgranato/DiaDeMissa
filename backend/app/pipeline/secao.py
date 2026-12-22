@@ -554,6 +554,7 @@ def _parse_refrao_estrofes(corpo: str) -> tuple[list[str], list[list[str]]]:
     estrofe_atual: list[str] | None = None
     em_refrao = False
     ref_linhas: list[str] = []
+    bruta_anterior = ""
     for linha in linhas:
         m = re.match(r"REFR[ÃA]O\s*:\s*(.+)", linha, re.IGNORECASE)
         if m:
@@ -583,9 +584,22 @@ def _parse_refrao_estrofes(corpo: str) -> tuple[list[str], list[list[str]]]:
         if m2:
             estrofe_atual = [_norm_linha_estrofe(m2.group(1))]
             estrofes.append(estrofe_atual)
+            bruta_anterior = m2.group(1)
             continue
         if linha.strip() and estrofe_atual is not None:
-            estrofe_atual.append(_norm_linha_estrofe(linha.strip()))
+            atual = linha.strip()
+            # Regra global: no canto com barras ("verso / verso"), a barra é
+            # que separa os versos; quebra de linha SEM barra é só a largura
+            # da coluna do PDF ("vinde com eles a" + "Belém!") e a linha
+            # continua o mesmo verso.
+            if ("/" in bruta_anterior or "/" in atual) \
+                    and not re.search(r"[/*]\s*$", bruta_anterior) \
+                    and not atual.startswith("/"):
+                estrofe_atual[-1] = (estrofe_atual[-1] + " "
+                                     + _norm_linha_estrofe(atual)).strip()
+            else:
+                estrofe_atual.append(_norm_linha_estrofe(atual))
+            bruta_anterior = atual
     if ref_linhas:
         refrao = [" ".join(ref_linhas)]
     return refrao, estrofes

@@ -131,6 +131,18 @@ def corrigir_pelo_pdf(texto: str, ref: list[str]) -> tuple[str, list[str]]:
 
     novo = _PALAVRA.sub(_separar, texto)
     novo = re.sub(r"\b([A-Za-zÀ-ÖØ-öø-ÿ]*[ãõçÃÕÇ]) ([a-zà-öø-ÿ]+)\b", _unir, novo)
+    # sinal da cruz que a fonte do PDF entrega como "=" ("abençoeis = estes")
+    cruz = re.sub(r"(?<=\S)[ \t]+=(?=[ \t]*\n|[ \t]+\S)|^=(?=[ \t])|(?<=\. )=(?=[ \t])",
+                  lambda m: m.group(0).replace("=", "✠"), novo, flags=re.M)
+    cruz = re.sub(r"(P\.\s)=\s", r"\1✠ ", cruz)
+    if cruz != novo:
+        correcoes.append("sinal da cruz")
+        novo = cruz
+    # espaço que falta depois do ponto final ("homem.Também")
+    esp = re.sub(r"([a-zà-öø-ÿ]{2})([.!?;])([A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ])", r"\1\2 \3", novo)
+    if esp != novo:
+        correcoes.append("espaço depois da pontuação")
+        novo = esp
     antes = novo
     novo = re.sub(r"[ \t]{2,}", " ", novo)
     novo = re.sub(r"[ \t]+([,.;:!?])", r"\1", novo)
@@ -424,7 +436,7 @@ def reinserir_faltantes(blocos: list[dict], secoes, ordem_rito) -> tuple[list[di
                 if b.get("tipo") == "canto":
                     refrao, estrofes = _parse_refrao_estrofes(txt)
                     b["estrofes"] = list(b.get("estrofes") or []) + (
-                        estrofes or [[ln for ln in grupo]])
+                        estrofes or [[g for g in grupo if not re.match(r"REFR[ÃA]O", g, re.I)] or grupo])
                     if refrao and not b.get("refrao"):
                         b["refrao"] = refrao
                     correcoes.append(f"{b.get('titulo')}: estrofe recolocada")
@@ -473,7 +485,7 @@ def reinserir_faltantes(blocos: list[dict], secoes, ordem_rito) -> tuple[list[di
                 novo = {"tipo": "canto", "ordem": 0, "numero_folheto": None,
                         "secao": secao_nome, "titulo": titulo, "postura": None,
                         "subtitulo": None, "refrao": refrao,
-                        "estrofes": estrofes or [grupo], "_sid": s,
+                        "estrofes": estrofes or [[g for g in grupo if not re.match(r"REFR[ÃA]O", g, re.I)] or grupo], "_sid": s,
                         "_ordem_pdf": s.inicio}
             else:
                 novo = {"tipo": "oracao", "ordem": 0, "numero_folheto": None,

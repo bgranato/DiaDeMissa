@@ -288,11 +288,32 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
                 [[_sem_sigla_inicial(l) for l in est] for est in estrofes]),
         }
     if tipo == "aclamacao":
+        # Regra global: a aclamação tem 3 partes que o PDF imprime em linhas
+        # próprias: referência/rubrica entre parênteses, "REFRÃO: Aleluia..."
+        # e o versículo (com sigla L./P.). Cada uma vai para o seu campo,
+        # nada fica grudado no versículo.
+        refrao_ac, versos = [], []
+        for _l in corpo.split("\n"):
+            _t = _l.strip()
+            if not _t:
+                continue
+            _m = re.match(r"REFR[ÃA]O\s*:?\s*(.*)", _t, re.I)
+            if _m:
+                if _m.group(1).strip():
+                    refrao_ac.append(_m.group(1).strip())
+                continue
+            _so_par = re.fullmatch(r"(\([^()]*\)\s*)+", _t)
+            if _so_par:
+                _ref = re.search(r"\(([^()]*\d[^()]*)\)", _t)
+                if _ref and not referencia:
+                    referencia = _ref.group(1).strip()
+                continue
+            versos.append(_sem_sigla_inicial(_t))
         return {
             **base,
             "referencia": referencia,
-            "refrao": ["Aleluia"],
-            "versiculo": _sem_sigla_inicial(corpo),
+            "refrao": [" ".join(refrao_ac)] if refrao_ac else ["Aleluia"],
+            "versiculo": "\n".join(versos),
         }
     if tipo == "oracao":
         return {
@@ -437,6 +458,20 @@ def _descricao_do_pdf(texto_limpo: str, blocos: list[dict]) -> str | None:
                 if m and len(m.group(1)) >= 80:
                     return m.group(1).strip()
     return None
+
+
+def _juntar_quebras_de_prosa(texto: str) -> str:
+    """Regra global para texto corrido (avisos, mensagens): linha que não
+    termina em pontuação continua na seguinte (quebra da coluna do PDF)."""
+    out: list[str] = []
+    for l in (x.strip() for x in texto.split("\n")):
+        if not l:
+            continue
+        if out and not re.search(r"[.!?:;,…”\")]$", out[-1]):
+            out[-1] = out[-1] + " " + l
+        else:
+            out.append(l)
+    return "\n".join(out)
 
 
 # Linha que é só uma referência bíblica: "Jo 11,25a.26", "Cf. Lc 1,38", "1Pd 2,9".
@@ -1018,7 +1053,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
                                "numero_folheto": None, "secao": "apendice",
                                "titulo": sessao.titulo, "postura": None,
                                "subtitulo": None,
-                               "texto": "\n".join(l.strip() for l in corpo_limpo.split("\n") if l.strip()),
+                               "texto": _juntar_quebras_de_prosa(corpo_limpo),
                                "resposta": None, "referencia": None})
             continue
         if sid == "generico":

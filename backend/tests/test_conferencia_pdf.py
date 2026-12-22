@@ -69,3 +69,25 @@ def test_ortografia_pelo_pdf_regras_globais():
 def test_palavras_do_pdf_unem_hifen_de_fim_de_linha():
     pdf = PDFS[0].read_bytes()
     assert len(palavras_do_pdf(pdf)) > 1000
+
+
+def test_natal_24_12_aclamacao_cruz_e_canto_sem_quebra_de_coluna():
+    pdf = (PASTA / "2026-12-24.pdf").read_bytes()
+    m = montar_fase2(pdf, "2026-12-24")["missa_pydantic"].model_dump()
+    s = json.dumps(m, ensure_ascii=False)
+    ac = next(b for b in m["blocos"] if b["tipo"] == "aclamacao")
+    assert ac["refrao"] == ["Aleluia, Aleluia, Aleluia."]
+    assert ac["versiculo"].startswith("Eu vos trago a boa nova")
+    assert "REFR" not in ac["versiculo"] and "(" not in ac["versiculo"]
+    assert "abençoeis ✠ estes dons" in s and " = " not in s
+    assert "homem. Também" in s
+    entrada = next(b for b in m["blocos"] if b["titulo"] == "Canto de Entrada")
+    assert any("vinde com eles a Belém!" in l for e in entrada["estrofes"] for l in e)
+
+
+def test_nenhuma_estrofe_ou_aclamacao_com_rotulo_grudado(montada):
+    for b in montada["missa_pydantic"].model_dump()["blocos"]:
+        assert not re.search(r"REFR[ÃA]O\s*:", json.dumps(b.get("estrofes") or [],
+                                                         ensure_ascii=False)), b["titulo"]
+        if b["tipo"] == "aclamacao":
+            assert "REFR" not in (b.get("versiculo") or "")
