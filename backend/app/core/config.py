@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     APOIOS_ATIVOS: bool = False
     MERCADOPAGO_ACCESS_TOKEN: Optional[str] = None
     MERCADOPAGO_WEBHOOK_SECRET: Optional[str] = None
+    # Chave PÚBLICA (não é segredo): o formulário de cartão do Mercado Pago
+    # embutido no app usa ela para transformar o cartão em token no navegador.
+    # Sem ela, o cartão abre a página do Mercado Pago em aba nova.
+    MERCADOPAGO_PUBLIC_KEY: Optional[str] = None
 
     CORS_ORIGINS: list[str] = ["*"]
 
