@@ -44,7 +44,10 @@ from app.services.google_places import GeocodingIndisponivelError, geocodificar_
 from app.services.cota_geocoding import ControleGeocodingIndisponivelError, reservar_consulta
 from app.schemas.apoio import (
     ApoioCheckoutRequest,
+    ApoioCartaoRequest,
+    ApoioCartaoResponse,
     ApoioCheckoutResponse,
+    ApoioPixResponse,
     ApoioStatusResponse,
     ApoiosConfiguracaoResponse,
 )
@@ -54,6 +57,8 @@ from app.services.mercado_pago import (
     configurado as mercado_pago_configurado,
     consultar_pagamento,
     criar_checkout,
+    criar_pagamento_cartao,
+    criar_pix,
     validar_assinatura_webhook,
 )
 
@@ -98,6 +103,8 @@ def configuracao_apoios():
         "ativo": mercado_pago_configurado(),
         "valores_centavos": [300, 500, 1000, 1500],
         "reexibir_em_dias": 1,
+        # chave pública (não é segredo): liga o formulário de cartão no app
+        "cartao_public_key": settings.MERCADOPAGO_PUBLIC_KEY or None,
     }
 
 
@@ -134,6 +141,81 @@ def iniciar_checkout_apoio(
     apoio.status = "aguardando_pagamento"
     db.commit()
     return {"apoio_id": apoio.public_id, "checkout_url": checkout_url}
+
+
+@router.post("/apoios/pix", response_model=ApoioPixResponse, status_code=status.HTTP_201_CREATED)
+def iniciar_pix_apoio(
+    dados: ApoioCheckoutRequest,
+    db: Session = Depends(get_db),
+    usuario: Usuario | None = Depends(obter_usuario_opcional),
+):
+    """Apoio por Pix pago DENTRO do app (QR Code e copia-e-cola na própria tela)."""
+    if not mercado_pago_configurado():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Apoios ainda não estão disponíveis.")
+    if dados.valor_centavos not in VALORES_PERMITIDOS:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Valor de apoio inválido.")
+    apoio = Apoio(
+        public_id=str(uuid4()),
+        usuario_id=usuario.id if usuario else None,
+        missa_id=dados.missa_id,
+        valor_centavos=dados.valor_centavos,
+        status="iniciado",
+    )
+    db.add(apoio)
+    db.flush()
+    try:
+        pix = criar_pix(apoio_id=apoio.public_id, valor_centavos=apoio.valor_centavos,
+                        email=usuario.email if usuario else None)
+    except MercadoPagoErro as exc:
+        apoio.status = "erro_checkout"
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Não foi possível gerar o Pix agora.") from exc
+    apoio.payment_id = pix["payment_id"]
+    apoio.metodo_pagamento = "pix"
+    apoio.status = "aguardando_pagamento"
+    db.commit()
+    return {"apoio_id": apoio.public_id, "qr_code": pix["qr_code"], "qr_code_base64": pix["qr_code_base64"]}
+
+
+@router.post("/apoios/cartao", response_model=ApoioCartaoResponse, status_code=status.HTTP_201_CREATED)
+def pagar_apoio_cartao(
+    dados: ApoioCartaoRequest,
+    db: Session = Depends(get_db),
+    usuario: Usuario | None = Depends(obter_usuario_opcional),
+):
+    """Apoio com cartão pago DENTRO do app (formulário do Mercado Pago embutido)."""
+    if not mercado_pago_configurado() or not settings.MERCADOPAGO_PUBLIC_KEY:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Cartão ainda não está disponível no app.")
+    if dados.valor_centavos not in VALORES_PERMITIDOS:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Valor de apoio inválido.")
+    apoio = Apoio(
+        public_id=str(uuid4()),
+        usuario_id=usuario.id if usuario else None,
+        missa_id=dados.missa_id,
+        valor_centavos=dados.valor_centavos,
+        status="iniciado",
+    )
+    db.add(apoio)
+    db.flush()
+    try:
+        r = criar_pagamento_cartao(
+            apoio_id=apoio.public_id, valor_centavos=apoio.valor_centavos, token=dados.token,
+            payment_method_id=dados.payment_method_id, issuer_id=dados.issuer_id,
+            email=dados.email or (usuario.email if usuario else None),
+            tipo_documento=dados.tipo_documento, numero_documento=dados.numero_documento)
+    except MercadoPagoErro as exc:
+        apoio.status = "erro_checkout"
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Não foi possível processar o cartão agora.") from exc
+    apoio.payment_id = r["payment_id"]
+    apoio.metodo_pagamento = "cartao"
+    # "approved" aqui é o que o Mercado Pago respondeu; o webhook assinado
+    # confere valor e moeda e grava o estado final.
+    apoio.status = r["status"] if r["status"] in {"approved", "in_process", "pending", "rejected"} else "aguardando_pagamento"
+    if apoio.status == "approved":
+        apoio.confirmado_em = datetime.now(timezone.utc)
+    db.commit()
+    return {"apoio_id": apoio.public_id, "status": apoio.status}
 
 
 @router.get("/apoios/{apoio_id}/status", response_model=ApoioStatusResponse)
