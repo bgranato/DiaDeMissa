@@ -300,16 +300,18 @@ PDF_FIXTURE = Path(__file__).resolve().parent.parent.parent / "tests" / "fixture
 _fixture_cache = None
 
 
-def missa_publicavel(missa: Missa | None, *, exigir_blocos: bool = True) -> bool:
-    """Defesa em profundidade da exposição pública de uma missa.
+# REGRA DO PRODUTO (Bruno): NÃO EXISTE MISSA FORA DO AR. Toda missa montada a
+# partir do folheto oficial vai ao ar. "pendente_revisao" significa só que a
+# conferência deixou pendências para o ADMIN corrigir no código; nunca esconde
+# a missa do fiel. Só fica fora do ar o que não tem conteúdo (sem blocos).
+STATUS_NO_AR = ("concluido", "pendente_revisao")
 
-    Mesmo se um dado inconsistente chegar ao banco, `concluido` sozinho jamais
-    basta para entregá-lo ao fiel: a conferência Gauntlet completa é obrigatória.
-    """
+
+def missa_publicavel(missa: Missa | None, *, exigir_blocos: bool = True) -> bool:
+    """A missa vai ao ar se foi montada (status no ar) e tem conteúdo."""
     return bool(
         missa
-        and missa.status_processamento == "concluido"
-        and conferencia_publicavel(missa.revisao_json)
+        and missa.status_processamento in STATUS_NO_AR
         and (not exigir_blocos or bool(missa.blocos))
     )
 
@@ -342,7 +344,7 @@ def _missa_publica_para_visitante(missa: Missa | None, db: Session) -> bool:
 
     futuras = (
         db.query(Missa)
-        .filter(Missa.data > hoje, Missa.status_processamento == "concluido")
+        .filter(Missa.data > hoje, Missa.status_processamento.in_(STATUS_NO_AR))
         .order_by(Missa.data.asc())
         .all()
     )
@@ -557,7 +559,7 @@ def _missas_ate_proximo_domingo(db: Session, hoje: date) -> list[Missa]:
         .filter(
             Missa.data >= hoje,
             Missa.data <= prox_dom,
-            Missa.status_processamento == "concluido",
+            Missa.status_processamento.in_(STATUS_NO_AR),
         )
         .order_by(Missa.data.asc())
         .all()
@@ -616,7 +618,7 @@ def missa_proxima(db: Session = Depends(get_db)):
 def ultima_missa_disponivel(db: Session = Depends(get_db)):
     """Expõe só o rótulo da última edição; o conteúdo continua no acervo."""
     hoje = _agora_brasilia().date()
-    candidatas = (db.query(Missa).filter(Missa.data < hoje, Missa.status_processamento == "concluido")
+    candidatas = (db.query(Missa).filter(Missa.data < hoje, Missa.status_processamento.in_(STATUS_NO_AR))
                   .order_by(Missa.data.desc()).all())
     for missa in candidatas:
         if missa_publicavel(missa):
@@ -645,7 +647,7 @@ def missa_agenda(
 
     anteriores = []
     for m in (db.query(Missa)
-              .filter(Missa.data < hoje, Missa.status_processamento == "concluido")
+              .filter(Missa.data < hoje, Missa.status_processamento.in_(STATUS_NO_AR))
               .order_by(Missa.data.desc()).all()):
         if missa_publicavel(m):
             anteriores.append(_dump(m))

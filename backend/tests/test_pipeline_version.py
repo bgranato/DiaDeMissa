@@ -149,7 +149,9 @@ def test_conferencia_publicavel_exige_contrato_e_lista_vazia():
     }}) is False
 
 
-def test_retem_legado_sem_gauntlet_e_preserva_aprovada(db):
+def test_missa_sem_prova_gauntlet_continua_no_ar(db):
+    """REGRA DO PRODUTO: não existe missa fora do ar. A falta de prova Gauntlet
+    só é LISTADA para o admin; o status não muda e a missa não sai do ar."""
     from app.services.daily_pipeline import reter_montagens_sem_gauntlet
 
     legado = _missa(db, date(2026, 8, 4), versao=pipeline_version())
@@ -158,19 +160,50 @@ def test_retem_legado_sem_gauntlet_e_preserva_aprovada(db):
     db.add(aprovada); db.commit()
 
     assert reter_montagens_sem_gauntlet(db) == ["2026-08-04"]
-    assert legado.status_processamento == "pendente_revisao"
+    assert legado.status_processamento == "concluido"
     assert aprovada.status_processamento == "concluido"
 
 
-def test_leitura_publica_exige_prova_gauntlet_completa():
+def test_leitura_publica_mostra_toda_missa_montada_com_conteudo():
+    """Montada (concluido ou pendente_revisao) e com blocos = no ar.
+    Sem blocos (nada a mostrar) ou status de erro = fora do ar."""
     from types import SimpleNamespace
     from app.api.routes import missa_publicavel
 
     legado = SimpleNamespace(status_processamento="concluido", revisao_json={"ok": True}, blocos=[object()])
+    pendente = SimpleNamespace(status_processamento="pendente_revisao", revisao_json=None, blocos=[object()])
     aprovada = SimpleNamespace(status_processamento="concluido", revisao_json=_conferencia_aprovada(), blocos=[object()])
+    vazia = SimpleNamespace(status_processamento="concluido", revisao_json=_conferencia_aprovada(), blocos=[])
+    erro = SimpleNamespace(status_processamento="erro", revisao_json=None, blocos=[object()])
 
-    assert missa_publicavel(legado) is False
+    assert missa_publicavel(legado) is True
+    assert missa_publicavel(pendente) is True
     assert missa_publicavel(aprovada) is True
+    assert missa_publicavel(vazia) is False
+    assert missa_publicavel(erro) is False
+
+
+def test_vigia_poe_no_ar_e_avisa_domingo_sem_missa(db, monkeypatch):
+    """VIGIA: domingo com missa montada em status de erro volta ao ar;
+    domingo sem missa vira alerta ao admin (1x por data por dia)."""
+    from app.services import daily_pipeline as dp
+    from app.models.missa import BlocoLiturgico
+
+    hoje = date(2026, 12, 26)  # sábado
+    domingo1, domingo2 = date(2026, 12, 27), date(2027, 1, 3)
+    m = _missa(db, domingo1, versao=pipeline_version())
+    m.status_processamento = "erro"
+    db.add(BlocoLiturgico(missa_id=m.id, ordem=1, tipo="oracao", titulo="Coleta",
+                          conteudo_estruturado={"tipo": "oracao", "titulo": "Coleta", "texto": "x"}))
+    db.commit(); db.refresh(m)
+    avisos = []
+    monkeypatch.setattr(dp, "_alertar_missa_fora_do_ar", lambda _db, _h, datas: avisos.append(list(datas)))
+
+    faltando = dp.vigiar_missas_no_ar(db, hoje, dias=8)
+
+    assert m.status_processamento == "pendente_revisao"  # de volta ao ar
+    assert faltando == [domingo2.isoformat()]
+    assert avisos == [[domingo2.isoformat()]]
 
 
 # --- (b) seleção de missa futura com versão antiga ---

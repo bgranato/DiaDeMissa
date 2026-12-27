@@ -72,3 +72,25 @@ def test_conferencia_diaria_das_publicadas_acha_e_alerta(tmp_path, monkeypatch):
     r = dp.conferir_missas_publicadas(db, date(2026, 12, 22))
     assert r == {"2026-12-24": ["sinal_de_repeticao_bruto"]}
     assert enviados and enviados[0][0] == "2026-12-24"
+
+
+def test_montagem_nao_grava_na_pasta_do_codigo(monkeypatch):
+    """Em produção o código é somente leitura. A montagem só pode gravar o PDF
+    temporário na pasta temporária do sistema (27/12/2026 ficou fora do ar
+    porque ela gravava em /var/www/diademissa/tmp-fase2-montagem)."""
+    import tempfile
+    from pathlib import Path
+    import app.pipeline.fase2_montagem as f2
+
+    usados = []
+    original = tempfile.mkstemp
+
+    def espiao(*a, **kw):
+        usados.append(kw.get("dir"))
+        return original(*a, **kw)
+
+    monkeypatch.setattr(f2.tempfile, "mkstemp", espiao)
+    pdf = sorted(Path(__file__).parent.glob("fixtures/folhetos-arquivo/20*.pdf"))[0]
+    f2.montar_fase2(pdf.read_bytes(), pdf.name[:10])
+    assert usados and all(d is None for d in usados), usados
+    assert not (Path(f2.__file__).resolve().parents[3] / "tmp-fase2-montagem").exists()

@@ -932,9 +932,11 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
          "missa_pydantic": MissaSchema, "texto_limpo": str}
     """
     # 1. bytes -> arquivo temporario em tmp-*/ -> texto estruturado -> limpo
-    tmp_dir = Path(__file__).resolve().parents[3] / "tmp-fase2-montagem"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=tmp_dir, suffix=".pdf")
+    # O arquivo temporário vai para a pasta temporária do SISTEMA (tempfile),
+    # nunca para a pasta do código: em produção o serviço roda com o código
+    # somente leitura ("Read-only file system: /var/www/diademissa/tmp-fase2-
+    # montagem" derrubou TODA montagem automática e deixou 27/12/2026 fora do ar).
+    fd, tmp_path = tempfile.mkstemp(prefix="fase2-montagem-", suffix=".pdf")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(pdf_bytes)
@@ -944,10 +946,6 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
             os.unlink(tmp_path)
         except OSError:
             pass
-    try:
-        tmp_dir.rmdir()  # remove sozinho se ficou vazio; ignora se nao
-    except OSError:
-        pass
     # ETAPAS (regra do produto, Bruno 21/12): cada etapa é conferida com o
     # PDF e corrigida na mesma rodada: 1. raspar; 2. hierarquizar;
     # 3. ortografia e espaços; 4. montar; 5. publicar (daily_pipeline).

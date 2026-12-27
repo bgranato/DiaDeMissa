@@ -57,20 +57,92 @@ def selecionar_para_reprocesso(db, hoje: date) -> list[MissaModel]:
 
 
 def reter_montagens_sem_gauntlet(db) -> list[str]:
-    """Retira da exposição qualquer edição concluída sem prova Gauntlet completa."""
+    """Antes: tirava do ar (pendente_revisao) toda missa sem prova Gauntlet
+    completa, de hora em hora. Isso deixava missa fora do ar (27/12/2026).
+    REGRA DO PRODUTO: NÃO EXISTE MISSA FORA DO AR. Agora só LISTA essas
+    missas no log, para o admin; o status e a exposição não mudam."""
     from app.services.persist_missa import conferencia_publicavel
 
-    retidas: list[str] = []
-    for missa in db.query(MissaModel).filter(MissaModel.status_processamento == "concluido").all():
-        if conferencia_publicavel(missa.revisao_json):
-            continue
-        missa.status_processamento = "pendente_revisao"
-        db.add(missa)
-        retidas.append(missa.data.isoformat())
-    if retidas:
-        db.commit()
-        logger.warning("Gauntlet: %d montagem(ns) legada(s) retida(s): %s", len(retidas), ", ".join(retidas))
-    return retidas
+    sem_prova = [m.data.isoformat() for m in db.query(MissaModel)
+                 .filter(MissaModel.status_processamento == "concluido").all()
+                 if not conferencia_publicavel(m.revisao_json)]
+    if sem_prova:
+        logger.warning("Gauntlet: %d missa(s) no ar sem prova completa (continuam no ar): %s",
+                       len(sem_prova), ", ".join(sem_prova))
+    return sem_prova
+
+
+def vigiar_missas_no_ar(db, hoje: date, dias: int = 7, alertar: bool = True) -> list[str]:
+    """VIGIA: confere se cada DOMINGO de hoje até +``dias`` tem missa no ar.
+
+    Missa montada que ficou em status não público é posta no ar na hora
+    (pendente_revisao é status "no ar"; outros status com blocos viram
+    pendente_revisao). Domingo sem missa nenhuma vira alerta ao ADMIN
+    (nunca a usuários), no máximo 1 por data por dia. Nunca levanta exceção.
+    Retorna as datas que continuam sem missa no ar."""
+    try:
+        from app.api.routes import STATUS_NO_AR
+    except Exception:  # pragma: no cover - import circular em scripts
+        STATUS_NO_AR = ("concluido", "pendente_revisao")
+    faltando: list[str] = []
+    try:
+        for k in range(dias + 1):
+            dia = hoje + timedelta(days=k)
+            if dia.weekday() != 6:
+                continue
+            m = db.query(MissaModel).filter(MissaModel.data == dia).first()
+            if m is not None and m.blocos and m.status_processamento not in STATUS_NO_AR:
+                logger.warning("VIGIA: missa %s estava fora do ar (status=%s) — posta no ar",
+                               dia, m.status_processamento)
+                m.status_processamento = "pendente_revisao"
+                db.add(m)
+                db.commit()
+            if m is None or not m.blocos:
+                faltando.append(dia.isoformat())
+        if faltando:
+            logger.warning("VIGIA: domingo(s) sem missa no ar: %s", ", ".join(faltando))
+            if alertar:
+                _alertar_missa_fora_do_ar(db, hoje, faltando)
+    except Exception:
+        logger.exception("VIGIA: falha ao conferir missas no ar (não bloqueante)")
+        db.rollback()
+    return faltando
+
+
+def _vigiar_em_sessao(hoje: date, alertar: bool) -> list[str]:
+    db = SessionLocal()
+    try:
+        return vigiar_missas_no_ar(db, hoje, alertar=alertar)
+    finally:
+        db.close()
+
+
+def _alertar_missa_fora_do_ar(db, hoje: date, datas: list[str]) -> None:
+    """E-mail só ao admin, no máximo 1 por data por dia."""
+    try:
+        from app.services.alerta_folheto_faltando import _destinatarios, _diretorio_dados
+        from app.services.email_sender import enviar_email
+        controle = _diretorio_dados() / "vigia_missa_fora_do_ar.txt"
+        try:
+            ja = set(controle.read_text(encoding="utf-8").split())
+        except FileNotFoundError:
+            ja = set()
+        novas = [d for d in datas if f"{hoje.isoformat()}:{d}" not in ja]
+        if not novas:
+            return
+        for email, _nome in _destinatarios(db):
+            enviar_email(
+                email,
+                f"⚠️ Dia de Missa: missa de {', '.join(novas)} FORA DO AR",
+                "<p>O vigia não encontrou missa no ar para: <b>"
+                + ", ".join(novas)
+                + "</b>.</p><p>O folheto ainda não foi capturado ou a montagem falhou. "
+                "Rode deploy/montar-agora.sh com a data.</p>",
+            )
+        ja.update(f"{hoje.isoformat()}:{d}" for d in novas)
+        controle.write_text(" ".join(sorted(ja)), encoding="utf-8")
+    except Exception:
+        logger.exception("VIGIA: falha ao enviar alerta de missa fora do ar")
 
 
 def auto_atualizar_montagens(db, hoje: Optional[date] = None) -> dict:
@@ -196,7 +268,8 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
         html = obter_pagina_folhetos()
     except Exception as e:
         logger.exception("Falha ao ler a página de folhetos da Arquidiocese")
-        return {"status": "erro_download", "motivo": str(e), "hoje": hoje.isoformat(), "resultados": []}
+        return {"status": "erro_download", "motivo": str(e), "hoje": hoje.isoformat(), "resultados": [],
+                "fora_do_ar": _vigiar_em_sessao(hoje, verificador)}
 
     if verificador:
         alvos_pagina = datas_disponiveis(html)
@@ -248,6 +321,7 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
             "motivo": "nenhuma edição completa disponível na página oficial",
             "hoje": hoje.isoformat(),
             "resultados": [],
+            "fora_do_ar": _vigiar_em_sessao(hoje, verificador),
         }
     logger.info("Edições candidatas: %s", ", ".join(d.isoformat() for d in alvos))
 
@@ -292,6 +366,8 @@ def executar_pipeline_diario(forcar: bool = False, data_referencia: date | None 
         # (só no modo automático do dia; remontagem e scripts não disparam)
         if data_referencia is None and not forcar:
             resumo["defeitos_publicados"] = conferir_missas_publicadas(db, hoje)
+        # VIGIA (sempre, depois de tentar montar): domingos até +7 dias no ar.
+        resumo["fora_do_ar"] = vigiar_missas_no_ar(db, hoje, alertar=data_referencia is None)
         if len(resultados) == 1:
             resumo.update({k: v for k, v in resultados[0].items() if k not in resumo})
         logger.info("Pipeline diário [%s] concluído: status=%s", modo, resumo["status"])

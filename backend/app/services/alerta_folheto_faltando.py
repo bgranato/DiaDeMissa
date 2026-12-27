@@ -119,7 +119,7 @@ def alertar_folheto_faltando() -> dict:
 
         missa = db.query(Missa).filter(
             Missa.data == domingo,
-            Missa.status_processamento == "concluido",
+            Missa.status_processamento.in_(("concluido", "pendente_revisao")),
         ).first()
         if missa:
             return {"status": "ok", "domingo": domingo.isoformat(), "tem_missa": True}
