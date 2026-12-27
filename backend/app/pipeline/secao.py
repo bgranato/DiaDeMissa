@@ -487,8 +487,11 @@ def mapear_bloco(titulo: str | None, tipo: str | None) -> str | None:
 
 # Token de referência: colchetes (sem colchete interno) ou parênteses com até
 # um nível de aninhamento (ex: (Lc 1,46-48... (R. Is 61,10b))).
+# Sem quantificador aninhado: "(?:[^()]*|...)*" travava (backtracking
+# exponencial) quando o folheto tinha "(" sem fechar num texto longo; a missa
+# de 27/12/2026 ficou fora do ar com a montagem presa a 99% de CPU.
 _REFERENCIA_TOKEN_RE = re.compile(
-    r"\[[^\]]*\]|\((?:[^()]*|\([^()]*\))*\)"
+    r"\[[^\]]*\]|\((?:[^()]|\([^()]*\))*\)"
 )
 _REFERENCIA_INICIO_RE = re.compile(
     r"(?:Cf\.\s*)?(?:Gn|Ex|Lv|Nm|Dt|Jos|Jz|Rt|1Sm|2Sm|1Rs|2Rs|1Cr|2Cr|Esd|Ne|"
@@ -549,6 +552,14 @@ def extrair_referencia_secao(texto_limpo: str, secao: str) -> str | None:
         linha = linha.strip().lstrip("‘'’“")
         if _REFERENCIA_INICIO_RE.match(linha) and len(linha) <= 70:
             return linha
+        # Parênteses desbalanceados no impresso: "(Sl 127,1-2.3.4-5 (R. cf. 1)"
+        # (27/12/2026). Tira o "(" de abertura sobrando e fecha o que faltar.
+        sem = linha.lstrip("[(").strip()
+        if sem != linha and _REFERENCIA_INICIO_RE.match(sem) and len(sem) <= 90:
+            while sem.endswith((")", "]")) and sem.count(")") + sem.count("]") > sem.count("(") + sem.count("["):
+                sem = sem[:-1].rstrip()
+            sem += ")" * max(0, sem.count("(") - sem.count(")"))
+            return sem
     return None
 
 
