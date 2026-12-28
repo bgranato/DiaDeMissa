@@ -344,6 +344,17 @@ _POSTURA = re.compile(r"\((?:de p[ée]|sentados?|de joelhos|em p[ée])[^)]*\)", 
 _SO_PALAVRA = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]+(?:[-'’][A-Za-zÀ-ÖØ-öø-ÿ]+)*")
 
 
+# Letras de versículo confirmadas pelas referências do folheto em conferência
+# ("Eclo 3,3-7.14-17a" -> {"17a"}). Definidas pela montagem do folheto atual.
+_LETRAS_DO_FOLHETO: set[str] = set()
+
+
+def definir_letras_do_folheto(texto: str) -> None:
+    """Registra as letras de versículo que as referências do folheto confirmam."""
+    global _LETRAS_DO_FOLHETO
+    _LETRAS_DO_FOLHETO = set(re.findall(r"(?<=[,.\-])(\d{1,3}[a-d])(?![\w])", texto or ""))
+
+
 def palavras_sem_numero(texto: str) -> list[str]:
     """Palavras sem números (número de versículo vem grudado no PDF)."""
     texto = unicodedata.normalize("NFC", texto or "")
@@ -351,6 +362,10 @@ def palavras_sem_numero(texto: str) -> list[str]:
     # versículo com letra ("4b Moisés", "20c Cristo") e número de versículo
     texto = re.sub(r"\d+[a-d](?=[\s:,.;]+[A-ZÀ-ÖØ-Þ])", " ", texto)
     texto = re.sub(r"\d+[b-d](?=(se|seu|sua|sobre)\b)", " ", texto)
+    # Mesma regra da montagem: letra de versículo que a referência do próprio
+    # texto confirma ("Eclo 3,3-7.14-17a") colada na palavra: "17ae, na" -> "e, na".
+    for _v in set(re.findall(r"(?<=[,.\-])(\d{1,3}[a-d])(?![\w])", texto)) | _LETRAS_DO_FOLHETO:
+        texto = re.sub(r"(?<![\w,.\-])" + _v + r"(?=\s*[a-zà-ú])", " ", texto)
     texto = re.sub(r"\d+", " ", texto)
     return [_norm(m.group(0)) for m in _SO_PALAVRA.finditer(texto)
             if m.group(0) not in ("b", "c", "d")]

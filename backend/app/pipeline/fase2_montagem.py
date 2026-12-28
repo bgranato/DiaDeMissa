@@ -167,7 +167,7 @@ _SO_REFERENCIA_LEITURA = re.compile(
     r"(\s*\([^()]*\))*\s*$")
 
 
-def _partes_da_leitura(corpo: str):
+def _partes_da_leitura(corpo: str, referencia: str = ""):
     """Divide a leitura como nas missas publicadas: introdução ("Leitura do
     Livro..." ou o diálogo do Evangelho), versículos numerados, conclusão
     ("Palavra do Senhor.") e resposta ("Graças a Deus."). Tudo do PDF."""
@@ -202,6 +202,11 @@ def _partes_da_leitura(corpo: str):
     # letra do versículo colada em palavra minúscula: "31bse Deus" -> "31b se Deus"
     linhas = [re.sub(r"(?<![\w,])(\d{1,3}[b-d])(?=(se|seu|sua|sobre)\b)",
                      r"\1 ", l) for l in linhas]
+    # Letra do versículo que a REFERÊNCIA confirma ("Eclo 3,3-7.14-17a") colada
+    # na palavra seguinte: "17ae, na justiça" -> "17a e, na justiça" (27/12/2026).
+    # Só separa quando a própria referência traz "17a": "16de modo" não é tocado.
+    for _v in set(re.findall(r"(?<![\d])(\d{1,3}[a-d])(?![\w])", referencia or "")):
+        linhas = [re.sub(r"(?<![\w,.])" + _v + r"(?=[a-zà-ú])", _v + " ", l) for l in linhas]
     corpo = "\n".join(linhas)
     resposta = None
     if linhas and re.match(r"^T\.\s", linhas[-1]):
@@ -331,7 +336,7 @@ def _bloco_dict(sessao, secao_id: str, tipo: str, categoria: str | None,
 
     if tipo == "leitura":
         intro, versiculos, conclusao, resposta = _partes_da_leitura(
-            _sem_referencia(corpo))
+            _sem_referencia(corpo), referencia)
         return {
             **base,
             "categoria": categoria,
@@ -950,6 +955,10 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     # PDF e corrigida na mesma rodada: 1. raspar; 2. hierarquizar;
     # 3. ortografia e espaços; 4. montar; 5. publicar (daily_pipeline).
     ref_pdf = palavras_do_pdf(pdf_bytes)
+    # Antes de QUALQUER conferência: letras de versículo deste folheto
+    # (nunca as do folheto anterior).
+    from app.pipeline.conferencia_pdf import definir_letras_do_folheto
+    definir_letras_do_folheto(texto_bruto)
     texto_limpo = limpar(texto_bruto)
     texto_limpo, reg_raspar = etapa_raspar(texto_limpo, pdf_bytes, ref_pdf, limpar)
     # Ênclise quebrada na linha com hífen repetido: "saciar-" + "-nos",
