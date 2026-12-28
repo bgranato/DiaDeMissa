@@ -87,6 +87,9 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(database_mod, "SessionLocal", Session)
     monkeypatch.setattr(dp, "CACHE_DIR", tmp_path)
     monkeypatch.setenv("AUTO_ATUALIZAR_MISSAS", "0")
+    # O teste simula o LLM: o fallback precisa estar ligado, senão o resultado é
+    # pendente_fase2 (nada gravado) e o teste só passava pelo sucesso falso.
+    monkeypatch.setenv("DIADEMISSA_LLM_FALLBACK", "1")
 
     def _pagina():
         return _html_completa(D_FUTURA)

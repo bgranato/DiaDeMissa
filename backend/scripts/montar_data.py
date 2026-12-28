@@ -33,6 +33,30 @@ LOCK_FILE = Path(__file__).resolve().parents[1] / "data" / "scheduler.lock"
 
 HOJE = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
 
+# PDFs já arquivados de cada data (os mesmos que remontar-todas.sh usa).
+# Data PASSADA sem --pdf usa o arquivo DESTA data: o endereço fixo da fonte
+# serve o folheto da semana, que a regra "a data impressa manda" recusa gravar
+# em outra data (28/12/2026: 09/08, 29/08 e 13/12 "remontadas" sem mudar nada).
+ARQUIVO_PDFS = Path("/var/lib/diademissa/pdfs/archive")
+FOLHETOS_MANUAIS = Path("/var/www/diademissa/data/folhetos-manuais")
+
+# Resultados de _processar_edicao que significam "a montagem nova FOI gravada".
+# pendente_fase2 NÃO grava nada (revisão independente 28/12): fica de fora.
+GRAVOU = {"publicada_fase2", "ok", "pendente_revisao"}
+
+
+def pdf_arquivado(data_alvo: date) -> Path | None:
+    """PDF desta data no servidor: folheto manual (DD-MM-AAAA-*.pdf) ou arquivo."""
+    d = data_alvo
+    try:
+        manuais = sorted(FOLHETOS_MANUAIS.glob(f"{d:%d-%m-%Y}-*.pdf"))
+    except OSError:
+        manuais = []
+    if manuais:
+        return manuais[0]
+    arq = ARQUIVO_PDFS / f"{d.isoformat()}.pdf"
+    return arq if arq.is_file() else None
+
 
 def _divergencias(revisao_json) -> int:
     if not isinstance(revisao_json, dict):
@@ -91,17 +115,43 @@ def main(argv: list[str]) -> int:
         fcntl.flock(lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         print("OCUPADO", flush=True)
+        print("REMONTAGEM: NAO GRAVADA (OCUPADO: outra montagem em andamento)", flush=True)
         if lock_fp is not None:
             lock_fp.close()
         return 1
     except OSError as e:
         print("ERRO: não foi possível abrir a trava %s (%s)" % (LOCK_FILE, e), flush=True)
+        print("REMONTAGEM: NAO GRAVADA (erro na trava)", flush=True)
         if lock_fp is not None:
             lock_fp.close()
         return 1
 
     try:
+        return _montar(data_alvo, conteudo_pdf)
+    except Exception as e:  # nunca sair sem dizer se gravou
+        print("REMONTAGEM: NAO GRAVADA (excecao: %s: %s)" % (type(e).__name__, e), flush=True)
+        return 1
+    finally:
+        if lock_fp is not None:
+            try:
+                fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+            lock_fp.close()
+
+
+def _montar(data_alvo, conteudo_pdf) -> int:
+    if True:
         eh_passada = data_alvo < HOJE
+        if eh_passada and conteudo_pdf is None:
+            arq = pdf_arquivado(data_alvo)
+            if arq is None:
+                # Sem PDF desta data, baixar o folheto da semana só seria recusado
+                # pela data impressa. Diz e para.
+                print("REMONTAGEM: NAO GRAVADA (sem PDF arquivado desta data; use --pdf)", flush=True)
+                return 1
+            conteudo_pdf = arq.read_bytes()
+            print("PDF: usando o arquivado desta data (%s)" % arq, flush=True)
 
         db = database_mod.SessionLocal()
         try:
@@ -155,6 +205,19 @@ def main(argv: list[str]) -> int:
         revisao_json = missa.revisao_json if missa is not None else None
         n_div = _divergencias(revisao_json)
 
+        st_res = str((resultado or {}).get("status", "desconhecido"))
+        gravou = st_res in GRAVOU
+        # A primeira linha diz se a remontagem ENTROU. O STATUS abaixo é o que
+        # está no banco e pode ser da versão antiga quando a remontagem não entrou.
+        if gravou:
+            print("REMONTAGEM: GRAVADA (%s)" % st_res, flush=True)
+        else:
+            print("REMONTAGEM: NAO GRAVADA (%s: %s) - o banco ficou com a versão anterior"
+                  % (st_res, (resultado or {}).get("motivo", "")), flush=True)
+        if gravou:
+            # Pendências da conferência com o PDF desta montagem. DIVERGENCIAS (do
+            # banco) fica 0 na FASE 2 e não mede o texto (revisão independente 28/12).
+            print("PENDENCIAS: %s" % (resultado or {}).get("divergencias", "desconhecido"), flush=True)
         print("STATUS: %s" % status, flush=True)
         print("DIVERGENCIAS: %d" % n_div, flush=True)
         if status != "concluido":
@@ -166,14 +229,7 @@ def main(argv: list[str]) -> int:
             if not motivo:
                 motivo = "não concluído"
             print("MOTIVO: %s" % motivo, flush=True)
-        return 0
-    finally:
-        if lock_fp is not None:
-            try:
-                fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
-            except Exception:
-                pass
-            lock_fp.close()
+        return 0 if gravou else 1
 
 
 if __name__ == "__main__":

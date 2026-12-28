@@ -96,6 +96,14 @@ def motivo_do_log():
     return ""
 
 
+# Primeiro: a remontagem ENTROU? (linha do log desta execução). O STATUS do
+# banco pode ser da versão antiga quando ela não entrou (28/12/2026).
+_rem = [l for l in ultimas_linhas(log_path) if l.startswith("REMONTAGEM: ")]
+print(_rem[-1] if _rem else "REMONTAGEM: sem resultado no log ainda (em andamento?)")
+_pen = [l for l in ultimas_linhas(log_path) if l.startswith("PENDENCIAS: ")]
+if _pen:
+    print(_pen[-1])
+
 if row is not None:
     status, revisao, observacoes = row
     print("STATUS: %s" % status)
@@ -142,8 +150,10 @@ LOG="$LOG_DIR/montar-$data.log"
 
 # Dispara montar_data.py em segundo plano na VPS (mesma trava do scheduler) e sai.
 if [ -n "$PDF_Q" ]; then
-    ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$LOG_DIR' && setsid nohup bash -c 'cd $APP_DIR/backend && .venv/bin/python scripts/montar_data.py $DATA_Q --pdf $PDF_Q' > '$LOG' 2>&1 &"
+    ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$LOG_DIR' && setsid nohup bash -c 'cd $APP_DIR/backend && .venv/bin/python scripts/montar_data.py $DATA_Q --pdf $PDF_Q' > '$LOG' 2>&1 &" \
+        || { echo "ERRO: disparo falhou (ssh); nada foi montado"; exit 1; }
 else
-    ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$LOG_DIR' && setsid nohup bash -c 'cd $APP_DIR/backend && .venv/bin/python scripts/montar_data.py $DATA_Q' > '$LOG' 2>&1 &"
+    ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$LOG_DIR' && setsid nohup bash -c 'cd $APP_DIR/backend && .venv/bin/python scripts/montar_data.py $DATA_Q' > '$LOG' 2>&1 &" \
+        || { echo "ERRO: disparo falhou (ssh); nada foi montado"; exit 1; }
 fi
 echo "Montagem disparada em segundo plano: $LOG"
