@@ -338,7 +338,7 @@ _NAO_E_CONTEUDO = re.compile(
     r"[(\[]\s*(L\.|M\.)\s*(e\s*M\.)?\s*:[^)\]]*[)\]]|"
     r"^[\s,.!]*((am[ée]m|aleluia)[\s,.!]*)+$|"
     r"\b(ANO \d+|LT\.\s?\d+)\b.*\|.*\b(BRANCO|VERDE|ROXO|VERMELHO|ROSA)\b", re.I)
-_POSTURA = re.compile(r"\((?:de p[ée]|sentados?|de joelhos|em p[ée])[^)]*\)", re.I)
+_POSTURA = re.compile(r"\((?:de p[ée]|sentad[oa]s?|de joelhos|em p[ée]|ajoelhad[oa]s?)[^)]*\)", re.I)
 
 
 _SO_PALAVRA = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]+(?:[-'’][A-Za-zÀ-ÖØ-öø-ÿ]+)*")
@@ -366,6 +366,11 @@ def palavras_sem_numero(texto: str) -> list[str]:
     # texto confirma ("Eclo 3,3-7.14-17a") colada na palavra: "17ae, na" -> "e, na".
     for _v in set(re.findall(r"(?<=[,.\-])(\d{1,3}[a-d])(?![\w])", texto)) | _LETRAS_DO_FOLHETO:
         texto = re.sub(r"(?<![\w,.\-])" + _v + r"(?=\s*[a-zà-ú])", " ", texto)
+    # Letra de versículo DENTRO da referência ("19,9a.11-13a", "9ab-10") não é
+    # palavra, em qualquer contexto (28/12: "13a" contava ou não conforme a
+    # linha seguinte começasse com maiúscula, e a linha da referência parecia
+    # perdida e virava subtítulo repetido).
+    texto = re.sub(r"(?<=[,.\-–])(\d{1,3})[a-d]{1,2}(?![\w])", " ", texto)
     texto = re.sub(r"\d+", " ", texto)
     return [_norm(m.group(0)) for m in _SO_PALAVRA.finditer(texto)
             if m.group(0) not in ("b", "c", "d")]
@@ -381,6 +386,18 @@ EXPEDIENTE = re.compile(
     re.I)
 
 
+def _linha_so_referencia(ln: str) -> bool:
+    """Linha que é só referência bíblica: "(1Rs 19,9a.11-13a)",
+    "[(114(116A),5.6; SI 115,10-11 (R. 114,9)]", "(Lc 2,22-40) mais breve: (Lc 2,22.39-40)"."""
+    x = ln.strip()
+    if not re.search(r"\d\)?\s*,\s*\d", x):
+        return False
+    x = re.sub(r"(?i)\bmais\s+breve:?|\bou\b|\b(?:R|cf)\.", " ", x)
+    x = re.sub(r"(?<=\d)[a-dA-D]{1,2}\b|(?<=[\d\-.,])[lI](?=\d)", " ", x)       # 9ab, 116A, l0
+    x = re.sub(r"(?<![\w])[1-3]?\s?[A-ZÀ-Ú][A-Za-zà-ú]{0,4}\.?(?=\s*\d)", " ", x)  # Sl, 1Rs, SI, Eclo
+    return not re.search(r"[A-Za-zÀ-ú]", x)
+
+
 def linhas_de_conteudo(corpo: str) -> list[list[str]]:
     """Linhas do folheto sem as marcações que viram estrutura na missa
     (sigla de quem fala, número, "Refrão", postura). Linhas de menos de 3
@@ -393,6 +410,10 @@ def linhas_de_conteudo(corpo: str) -> list[list[str]]:
         ln = re.sub(r"\s*LT\.\s?\d+\s*\|.*?\b(BRANCO|VERDE|ROXO|VERMELHO|ROSA|ROSÁCEO)\b", " ", ln)
         ln = re.sub(r"(?<![\w])(CP|CC|[1-4]C|D|Pres)\.\s+", " ", ln)
         ln = _POSTURA.sub(" ", ln)
+        if _linha_so_referencia(ln):
+            # linha que é só a referência bíblica (vai para o campo referência,
+            # conferido à parte); 28/12: "[(114(116A),5.6; SI 115,..." (02/11)
+            continue
         ln = _MARCACAO.sub("", ln)
         ln = re.sub(r"(\s*(Am[ée]m[.!]?\s*)?(Aleluia[\s,!.]*)+)$", "", ln, flags=re.I)
         ws = palavras_sem_numero(ln)
@@ -457,11 +478,59 @@ def comparar_publicada(publicada: dict, montada, ref: list[str]) -> dict:
 _PARECE_CANTO = re.compile(r"(^\s*\d+\.\s)|(\s/\s)|refr[ãa]o", re.I)
 
 
-def _faltam(linhas: list[str], montada: str) -> list[bool]:
+def _ref_norm(x: str) -> str:
+    """Referência bíblica comparável: sem parênteses, espaços, "cf." e postura."""
+    x = _POSTURA.sub(" ", x or "").lower()
+    # "SI" é o "Sl" (Salmo) mal impresso em alguns folhetos (02/11).
+    x = re.sub(r"\b(cf|sl|si)\b\.?", "", x)
+    return re.sub(r"[^0-9a-zà-ú]", "", x)
+
+
+def _sem_referencia_nem_postura(txt: str, referencia: str | None) -> str:
+    """Tira do subtítulo a referência do próprio bloco e a postura, que o app já
+    mostra em campos próprios. "(Lc 2,22-40) mais breve: (Lc 2,22.39-40)" vira
+    "Mais breve: (Lc 2,22.39-40)"; "(Ap 12,1.5)" vira "" (sem subtítulo)."""
+    x = _POSTURA.sub(" ", txt or "")
+    ref = (referencia or "").strip()
+    if ref and _ref_norm(x) == _ref_norm(ref):
+        return ""  # é a própria referência (mesmo mal impressa, ex. 02/11)
+    if ref:
+        x = re.sub(r"\(\s*(?:cf\.\s*)?" + re.escape(ref) + r"\s*\)", " ", x, flags=re.I)
+        x = x.replace(ref, " ")
+    x = re.sub(r"\(\s*\)", " ", x)
+    x = re.sub(r"\s+", " ", x).strip(" -–—;,")
+    return x[:1].upper() + x[1:] if x else ""
+
+
+def limpar_referencia(ref: str | None) -> str | None:
+    """Referência como o leitor deve ver (28/12, varredura de todas as missas):
+    sem a postura que o folheto imprime junto ("Jo 11,25a.26 (De pé)") e com o
+    "l" que o PDF põe no lugar do 1 no meio dos números ("9ab-l0" -> "9ab-10")."""
+    if not ref:
+        return ref
+    x = _POSTURA.sub(" ", ref)
+    x = re.sub(r"(?<=[\d,.;\-–])[lI](?=\d)|(?<=\d)[lI](?=[\d,.;\-–])", "1", x)
+    x = re.sub(r"(?<=[\d,.;\-–])O(?=\d)|(?<=\d)O(?=[\d,.;\-–])", "0", x)
+    x = re.sub(r"\s+", " ", x).strip()
+    return x or ref
+
+
+def _referencias_dos_blocos(blocos: list[dict]) -> set[str]:
+    return {_ref_norm(b.get("referencia")) for b in blocos
+            if isinstance(b, dict) and (b.get("referencia") or "").strip()}
+
+
+def _faltam(linhas: list[str], montada: str, refs: set[str] | None = None) -> list[bool]:
     out = []
     for ln in linhas:
         ln2 = _MARCACAO.sub("", _POSTURA.sub(" ", ln))
         ws = palavras_sem_numero(ln2)
+        # Linha que é só a referência do bloco (+ postura) já está na montagem
+        # (campos referencia e postura). 28/12: virava subtítulo e o leitor via
+        # "(1Rs 19,9a.11-13a) (Sentados)" repetido em cima da referência.
+        if refs and _ref_norm(ln) in refs:
+            out.append(False)
+            continue
         out.append(len(ws) >= 3 and not EXPEDIENTE.search(ln)
                    and not _NAO_E_CONTEUDO.search(ln.strip())
                    and (" " + " ".join(ws) + " ") not in montada)
@@ -490,7 +559,7 @@ def reinserir_faltantes(blocos: list[dict], secoes, ordem_rito) -> tuple[list[di
         linhas = [ln for ln in (s.corpo or "").split("\n") if ln.strip()]
         if not linhas:
             continue
-        falta = _faltam(linhas, _texto_de(blocos))
+        falta = _faltam(linhas, _texto_de(blocos), _referencias_dos_blocos(blocos))
         if not any(falta):
             continue
         # grupos de linhas faltando em sequência (com o índice de início)
@@ -543,8 +612,10 @@ def reinserir_faltantes(blocos: list[dict], secoes, ordem_rito) -> tuple[list[di
                         and not re.search(r"[.!?]$", txt.strip()) \
                         and not re.fullmatch(r"(?i)[\s,.!]*(am[ée]m|aleluia)[\s,.!aleluiam]*", txt):
                     # título impresso antes do texto (ex.: nome do Prefácio)
-                    b["subtitulo"] = " ".join(grupo)
-                    correcoes.append(f"{b.get('titulo')}: subtítulo recolocado")
+                    sub = _sem_referencia_nem_postura(" ".join(grupo), b.get("referencia"))
+                    if sub:
+                        b["subtitulo"] = sub
+                        correcoes.append(f"{b.get('titulo')}: subtítulo recolocado")
                 # Nos outros casos NÃO cria bloco novo: um pedaço solto virando
                 # bloco foi a causa de defeitos (22/12). Fica como pendência.
                 continue
@@ -605,6 +676,12 @@ def _limpar_texto(x: str) -> str:
     # sigla de livro bíblico impressa em maiúsculas ("1RS 21,1-16; SL 5; MT 5")
     x = re.sub(r"\b([1-3]?)(RS|SM|CR|SL|MT|MC|LC|JO|AT|RM|COR|GL|EF|FL|CL|TS|TM|TT|HB|TG|PD|PE|AP|GN|EX|LV|NM|DT|JS|JZ|RT|NE|TB|JT|EST|MQ|IS|JR|LM|BR|EZ|DN|OS|JL|AM|AB|JN|NA|HC|SF|AG|ZC|ML|SB|PR|ECLO|ECL|CT|JÓ)(?=\s\d)",
                lambda m: m.group(1) + m.group(2)[0] + m.group(2)[1:].lower(), x)
+    # ponto solto do folheto na linha de baixo: "Ressuscitado.\n." -> "Ressuscitado."
+    # (reticências espaçadas ". . ." ficam como estão)
+    x = re.sub(r"(?<=[^\s.])([.!?…])\s+\.(?![\s.]*\.)", r"\1", x)
+    # espaço antes de vírgula, ponto e vírgula, dois-pontos e ponto ("Senhor , ")
+    x = re.sub(r"(?<=\w) +([,;:])", r"\1", x)
+    x = re.sub(r"(?<=\w) +\.(?![.\s]*\.)", ".", x)
     x = re.sub(r"[ \t]{2,}", " ", x)
     return x.strip()
 

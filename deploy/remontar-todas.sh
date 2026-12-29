@@ -39,7 +39,7 @@ DATAS="$*"
 # 1) grava o roteiro na VPS; 2) roda em segundo plano (stdin de processo em
 # segundo plano é /dev/null, por isso o roteiro vai para um arquivo antes).
 RUN="$APP_DIR/backend/data/logs/remontar-todas.run.sh"
-ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$APP_DIR/backend/data/logs' && cat > '$RUN'" <<'REMOTO'
+ssh -o BatchMode=yes "$VPS_HOST" "mkdir -p '$APP_DIR/backend/data/logs' && cat > '$RUN'" <<'REMOTO' || { echo "ERRO: não consegui gravar o roteiro na VPS (ssh)"; exit 1; }
 set -u
 ARQ=/var/lib/diademissa/pdfs/archive
 MAN=/var/www/diademissa/data/folhetos-manuais
@@ -48,7 +48,12 @@ mkdir -p "$LOGS"
 if [ -n "$DATAS" ]; then
     lista="$DATAS"
 else
-    lista="$(ls "$ARQ" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.pdf$' | sed 's/\.pdf$//' | sort)"
+    # TODAS as datas com PDF: arquivo (AAAA-MM-DD.pdf) e folhetos manuais
+    # (DD-MM-AAAA-*.pdf). 28/12: data só com folheto manual ficava de fora.
+    lista="$( { ls "$ARQ" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.pdf$' | sed 's/\.pdf$//'; \
+               ls "$MAN" 2>/dev/null | grep -E '^[0-9]{2}-[0-9]{2}-[0-9]{4}-.*\.pdf$' | sed -E 's/^([0-9]{2})-([0-9]{2})-([0-9]{4}).*/\3-\2-\1/'; } | sort -u | awk -v h="$(TZ=America/Sao_Paulo date +%F)" '$0 < h')"
+    # (só datas PASSADAS: remontar missa de hoje em diante poderia mandar aos
+    #  usuários o aviso de "missa disponível"; essas a rodada automática cuida)
 fi
 total=$(echo $lista | wc -w)
 { echo "INICIO $(date '+%F %T') | $total data(s)"; echo "EM ANDAMENTO"; } > "$RES.tmp"; mv "$RES.tmp" "$RES"
@@ -63,10 +68,14 @@ for d in $lista; do
         linha="$d: FALHOU (PDF não encontrado)"
     else
         ( cd "$APP_DIR/backend" && timeout 600 .venv/bin/python scripts/montar_data.py "$d" --pdf "$pdf" ) > "$log" 2>&1
-        g="$(grep -o 'gravada pela FASE 2.*' "$log" | tail -1)"
+        # Resultado pela linha da PRÓPRIA execução (montar_data.py, 28/12):
+        # "REMONTAGEM: GRAVADA (...)" + "PENDENCIAS: N"; nunca pelo banco.
+        g="$(grep -o '^REMONTAGEM: GRAVADA.*' "$log" | tail -1)"
         if [ -n "$g" ]; then
-            div="$(echo "$g" | grep -o 'divergencias=[0-9]*' | head -1)"
-            linha="$d: gravada (${div:-divergencias=?}) $(basename "$pdf")"
+            pen="$(grep -o '^PENDENCIAS: .*' "$log" | tail -1 | sed 's/PENDENCIAS: //')"
+            linha="$d: gravada (divergencias=${pen:-?}) $(basename "$pdf")"
+        elif grep -q '^REMONTAGEM: NAO GRAVADA' "$log"; then
+            linha="$d: FALHOU ($(grep -o '^REMONTAGEM: NAO GRAVADA.*' "$log" | tail -1 | cut -c1-160))"
         else
             motivo="$(grep -E 'OCUPADO|não publicou|falhou|Traceback|ERRO|MOTIVO' "$log" | tail -1 | cut -c1-160)"
             linha="$d: FALHOU (${motivo:-sem linha 'gravada pela FASE 2' no log})"
@@ -80,5 +89,6 @@ done
 sed -i '/^EM ANDAMENTO/d' "$RES"
 echo "FIM $(date '+%F %T') | gravadas sem pendência: $ok | com falha ou pendência: $falhas" >> "$RES"
 REMOTO
-ssh -o BatchMode=yes "$VPS_HOST" "APP_DIR='$APP_DIR' RES='$RES' DATAS='$DATAS' setsid nohup bash '$RUN' > /dev/null 2>&1 < /dev/null &"
+ssh -o BatchMode=yes "$VPS_HOST" "APP_DIR='$APP_DIR' RES='$RES' DATAS='$DATAS' setsid nohup bash '$RUN' > /dev/null 2>&1 < /dev/null &" \
+    || { echo "ERRO: disparo falhou (ssh); nada foi remontado"; exit 1; }
 echo "Remontagem disparada na VPS. Acompanhe com: bash deploy/remontar-todas.sh --resultado"

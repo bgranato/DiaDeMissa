@@ -748,6 +748,37 @@ def conferir_missas_publicadas(db, hoje: date, dias: int = 14,
         return {"erro": ["conferencia_falhou"]}
 
 
+def varrer_todas_publicadas(db, hoje: date, alertar: bool = True) -> dict:
+    """Detectores de defeito em TODAS as missas no ar, passadas e futuras (28/12:
+    a conferência diária só olhava hoje..+14 dias, e defeito em missa passada
+    ficava no ar sem ninguém saber). Um único e-mail por dia, só ao admin."""
+    achados = conferir_missas_publicadas(db, date(2000, 1, 1), dias=365 * 60,
+                                         alertar=False)
+    if achados and alertar:
+        try:
+            from app.services.alerta_folheto_faltando import _destinatarios, _diretorio_dados
+            from app.services.email_sender import enviar_email
+            controle = _diretorio_dados() / "varredura_defeitos.txt"
+            try:
+                ultima = controle.read_text(encoding="utf-8").strip()
+            except FileNotFoundError:
+                ultima = ""
+            if ultima != hoje.isoformat():
+                linhas = "".join(f"<li>{d}: {', '.join(c)}</li>"
+                                 for d, c in sorted(achados.items()))
+                for email, _nome in _destinatarios(db):
+                    enviar_email(
+                        email,
+                        f"Dia de Missa: {len(achados)} missa(s) no ar com defeito",
+                        "<p>A varredura diária achou defeitos nestas missas no ar. "
+                        "Corrija a regra no código e remonte com "
+                        "deploy/remontar-todas.sh.</p><ul>" + linhas + "</ul>")
+                controle.write_text(hoje.isoformat(), encoding="utf-8")
+        except Exception:
+            logger.exception("VARREDURA: falha ao enviar alerta de defeitos")
+    return achados
+
+
 def _alertar_pendencias(db, iso: str, pendencias: list) -> None:
     """E-mail ao admin: missa publicada com pendências da montagem. Não bloqueia."""
     try:

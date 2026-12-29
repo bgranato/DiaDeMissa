@@ -855,7 +855,8 @@ def _corrigir_campos(d: dict, regras: set[str], data: str, texto_limpo: str) -> 
                         desc = b["descricao"].strip()
                     if b.get("titulo") == "Liturgia da Palavra":
                         break
-        d["descricao"] = desc[:1500] or d.get("descricao")
+        from app.pipeline.conferencia_pdf import limpar_textos as _lt
+        d["descricao"] = _lt(desc[:1500]) or d.get("descricao")
 
     if "contrato_palavra_do_dia" in regras:
         pal = _palavra_do_dia(d["blocos"])
@@ -1228,6 +1229,17 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     etapas_pdf = [reg_raspar, reg_hier, reg_orto, reg_montar]
     # Catálogo de defeitos (22/12): os detectores rodam em TODA montagem.
     # Defeito achado não bloqueia: vira pendência (e-mail só ao admin).
+    # Mesma limpeza de texto dos blocos vale para o resumo e o título (28/12:
+    # "Ressuscitado. ." no resumo de 04/10 vinha de um ponto solto no PDF).
+    from app.pipeline.conferencia_pdf import limpar_textos as _limpar
+    for _campo in ("descricao", "titulo_celebracao"):
+        _v = getattr(missa_pydantic, _campo, None)
+        if isinstance(_v, str):
+            setattr(missa_pydantic, _campo, _limpar(_v))
+    from app.pipeline.conferencia_pdf import limpar_referencia as _lref
+    for _b in missa_pydantic.blocos:
+        if isinstance(getattr(_b, "referencia", None), str):
+            _b.referencia = _lref(_b.referencia)
     from app.pipeline.detectores import detectar
     defeitos = detectar(missa_pydantic)
 

@@ -27,6 +27,16 @@ _TITULO_RITO = {
     "Ritos Finais", "Bênção Final e Despedida"}
 
 
+_POSTURA_ENTRE_PARENTESES = re.compile(r"(?i)\((sentad[oa]s?|de\s+p[ée]|em\s+p[ée]|ajoelhad[oa]s?)\)")
+_PONTUACAO_RUIM = re.compile(r"[.,;:]\s+[.,;:](?!\.)|\s[,;:](?!\))|[^.]\s\.(?!\.)|\w {2,}\w")
+def _sem_retic(x: str) -> str:
+    """Reticências espaçadas (". . .") são legítimas: não contam como pontuação ruim."""
+    return re.sub(r"\.(?:\s\.){2,}", "…", x)
+
+
+_ORDINAL_SEM_SINAL = re.compile(r"\b\d{1,2}o\b(?=\s*(/|Domingo|DOMINGO|-?\s*FEIRA|feira|Semana|SEMANA|Sábado))|\b\d{1,2}a\b(?=\s*-?\s*(FEIRA|feira))")
+
+
 def _linhas_do_canto(b: dict) -> list[str]:
     return list(b.get("refrao") or []) + [l for e in b.get("estrofes") or []
                                           for l in e]
@@ -57,6 +67,14 @@ def detectar(missa: dict) -> list[dict]:
     if re.search(r"[–\-,]\s*$", tit):
         a("titulo_celebracao_cortado", None, tit)
 
+    # Lixo de texto que o leitor vê (28/12, varredura das 39 missas no ar).
+    for campo in ("descricao", "titulo_celebracao"):
+        x = missa.get(campo) or ""
+        if _PONTUACAO_RUIM.search(_sem_retic(x)):
+            a("pontuacao_ruim", None, x[max(0, _PONTUACAO_RUIM.search(_sem_retic(x)).start() - 30):][:80])
+        if _ORDINAL_SEM_SINAL.search(x):
+            a("ordinal_sem_sinal", None, x)
+
     blocos = missa.get("blocos") or []
     vistos: dict[str, int] = {}
     idx_palavra = next((i for i, b in enumerate(blocos) if b.get("tipo") == "secao"
@@ -79,8 +97,31 @@ def detectar(missa: dict) -> list[dict]:
             if _wt and len(_wt) == len(_wc) and _wt[:-1] == _wc[:-1] and \
                     _wc[-1].startswith(_wt[-1]) and _wc[-1] != _wt[-1]:
                 a("titulo_cortado", t, canon)
+        # Subtítulo não repete o que o bloco já mostra (28/12: "(1Rs 19,9a.11-13a)
+        # (Sentados)" aparecia em cima da referência e do selo SENTADO).
+        sub = b.get("subtitulo") or ""
+        if sub:
+            if _POSTURA_ENTRE_PARENTESES.search(sub):
+                a("postura_no_subtitulo", t, sub)
+            ref = (b.get("referencia") or "").strip()
+            if ref and ref in sub:
+                a("referencia_repetida_no_subtitulo", t, sub)
+            if sub.count("(") != sub.count(")") or sub.count("[") != sub.count("]"):
+                a("subtitulo_quebrado", t, sub)
+        ref_b = b.get("referencia") or ""
+        if _POSTURA_ENTRE_PARENTESES.search(ref_b):
+            a("postura_na_referencia", t, ref_b)
+        if re.search(r"(?<=[\d,.;\-–])[lIO](?=\d)|(?<=\d)[lIO](?=[\d,.;\-–])", ref_b):
+            a("letra_no_lugar_de_numero", t, ref_b)
+        tx_b = (b.get("texto") or "").strip()
+        if tx_b and tx_b.rstrip(".:") == t.strip().rstrip(".:") and b.get("numero_folheto") is not None:
+            a("texto_repete_titulo", t, tx_b)
         textos = _textos(b)
         for x in textos:
+            if _PONTUACAO_RUIM.search(_sem_retic(x)):
+                a("pontuacao_ruim", t, x[max(0, _PONTUACAO_RUIM.search(_sem_retic(x)).start() - 30):][:80])
+            if _ORDINAL_SEM_SINAL.search(x):
+                a("ordinal_sem_sinal", t, x[max(0, _ORDINAL_SEM_SINAL.search(x).start() - 20):][:60])
             if "\xa0" in x:
                 a("espaco_invisivel", t, x)
             if re.search(r"//:|:/|^\s*/|/\s*$", x):

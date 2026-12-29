@@ -92,6 +92,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         faltando = dp.vigiar_missas_no_ar(db, hoje, dias=7, alertar=True)
         sit = situacao(db, hoje, dias=7)
+        try:
+            defeitos = dp.varrer_todas_publicadas(db, hoje, alertar=True)
+        except Exception as e:  # a varredura nunca derruba o vigia
+            defeitos = {"erro": [f"{type(e).__name__}: {str(e)[:120]}"]}
     finally:
         db.close()
 
@@ -99,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
           f"domingos_sem_missa={faltando or '-'}", flush=True)
     for dia, estado in sit.items():
         print(f"  {dia}: {estado}", flush=True)
+    print(f"DEFEITOS_NO_AR: {len(defeitos)} missa(s)", flush=True)
+    for dia, classes in sorted(defeitos.items()):
+        print(f"  {dia}: {', '.join(classes)}", flush=True)
     return 1 if faltando else 0
 
 
