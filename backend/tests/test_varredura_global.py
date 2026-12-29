@@ -144,7 +144,8 @@ def test_cron_mostra_defeitos_no_ar(banco, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(gm.dp, "executar_pipeline_diario", lambda: {"status": "sem_novidade"})
     monkeypatch.setattr(gm.dp, "_alertar_missa_fora_do_ar", lambda *a: None)
     monkeypatch.setattr(gm.dp, "varrer_todas_publicadas",
-                        lambda db, hoje, alertar=True: {"2026-08-09": ["postura_no_subtitulo"]})
+                        lambda db, hoje, alertar=True, extras=None: {"2026-08-09": ["postura_no_subtitulo"]})
+    monkeypatch.setattr(gm, "leituras_diferentes_do_pdf", lambda db: {})
     gm.main([])
     saida = capsys.readouterr().out
     assert "DEFEITOS_NO_AR: 1 missa(s)" in saida

@@ -534,6 +534,18 @@ def _faltam(linhas: list[str], montada: str, refs: set[str] | None = None) -> li
         out.append(len(ws) >= 3 and not EXPEDIENTE.search(ln)
                    and not _NAO_E_CONTEUDO.search(ln.strip())
                    and (" " + " ".join(ws) + " ") not in montada)
+    # Linha curta (1-2 palavras) que CONTINUA uma linha faltando também falta
+    # (29/12: subtítulo do Prefácio "Prefácio do Natal do Senhor, I" + "Cristo
+    # Luz" perdia "Cristo Luz"; "Amém." no fim de uma oração recolocada).
+    for i in range(1, len(linhas)):
+        if out[i] or not out[i - 1]:
+            continue
+        ln = linhas[i].strip()
+        ws = palavras_sem_numero(_MARCACAO.sub("", _POSTURA.sub(" ", ln)))
+        if (1 <= len(ws) <= 2 and not re.match(r"^[PTLD]\.\s", ln)
+                and not EXPEDIENTE.search(ln) and not _NAO_E_CONTEUDO.search(ln)
+                and not re.fullmatch(r"(?i)refr[ãa]o:?|bis|\(bis\)", ln)):
+            out[i] = True
     return out
 
 
@@ -676,6 +688,10 @@ def _limpar_texto(x: str) -> str:
     # sigla de livro bíblico impressa em maiúsculas ("1RS 21,1-16; SL 5; MT 5")
     x = re.sub(r"\b([1-3]?)(RS|SM|CR|SL|MT|MC|LC|JO|AT|RM|COR|GL|EF|FL|CL|TS|TM|TT|HB|TG|PD|PE|AP|GN|EX|LV|NM|DT|JS|JZ|RT|NE|TB|JT|EST|MQ|IS|JR|LM|BR|EZ|DN|OS|JL|AM|AB|JN|NA|HC|SF|AG|ZC|ML|SB|PR|ECLO|ECL|CT|JÓ)(?=\s\d)",
                lambda m: m.group(1) + m.group(2)[0] + m.group(2)[1:].lower(), x)
+    # rodapé de página no meio do texto (06/12: "e todos 2º DOMINGO DO ADVENTO
+    # LT. 1 | Nº 02 | 06/12/2026 2 os homens verão")
+    x = re.sub(r"\s*(?:\d+[ºo°]\s+)?(?:[A-ZÁÉÍÓÚÂÊÔÃÕÇ]+\s+){0,6}LT\.\s?\d+\s*\|\s*N[ºo°]\s?\d+"
+               r"\s*\|\s*\d{2}/\d{2}/\d{4}(?:\s+\d{1,3}(?=\s))?", " ", x)
     # ponto solto do folheto na linha de baixo: "Ressuscitado.\n." -> "Ressuscitado."
     # (reticências espaçadas ". . ." ficam como estão)
     x = re.sub(r"(?<=[^\s.])([.!?…])\s+\.(?![\s.]*\.)", r"\1", x)

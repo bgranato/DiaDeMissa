@@ -62,6 +62,25 @@ def situacao(db, hoje, dias: int = 7) -> dict[str, str]:
     return out
 
 
+def leituras_diferentes_do_pdf(db) -> dict:
+    """Texto bíblico de cada missa no banco IGUAL ao PDF arquivado da data
+    (comparador independente, scripts/conferir_palavras.py). Só leitura."""
+    import conferir_palavras as cp
+    from app.models.missa import BlocoLiturgico, Missa
+    out: dict[str, list[str]] = {}
+    for m in db.query(Missa).order_by(Missa.data):
+        pdf = cp.pdf_da_data(m.data)
+        if pdf is None:
+            continue
+        blocos = (db.query(BlocoLiturgico).filter(BlocoLiturgico.missa_id == m.id)
+                  .order_by(BlocoLiturgico.ordem).all())
+        difs = cp.diferencas_nas_leituras(
+            {"blocos": [b.conteudo_estruturado or {} for b in blocos]}, cp.texto_do_pdf(pdf))
+        if difs:
+            out[m.data.isoformat()] = difs
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -93,7 +112,11 @@ def main(argv: list[str] | None = None) -> int:
         faltando = dp.vigiar_missas_no_ar(db, hoje, dias=7, alertar=True)
         sit = situacao(db, hoje, dias=7)
         try:
-            defeitos = dp.varrer_todas_publicadas(db, hoje, alertar=True)
+            leituras = leituras_diferentes_do_pdf(db)
+        except Exception as e:
+            leituras = {"erro": [f"{type(e).__name__}: {str(e)[:120]}"]}
+        try:
+            defeitos = dp.varrer_todas_publicadas(db, hoje, alertar=True, extras=leituras)
         except Exception as e:  # a varredura nunca derruba o vigia
             defeitos = {"erro": [f"{type(e).__name__}: {str(e)[:120]}"]}
     finally:
@@ -103,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
           f"domingos_sem_missa={faltando or '-'}", flush=True)
     for dia, estado in sit.items():
         print(f"  {dia}: {estado}", flush=True)
+    print(f"LEITURAS_DIFERENTES_DO_PDF: {len(leituras)} missa(s)", flush=True)
+    for dia, difs in sorted(leituras.items()):
+        print(f"  {dia}: {difs[0][:160]}", flush=True)
     print(f"DEFEITOS_NO_AR: {len(defeitos)} missa(s)", flush=True)
     for dia, classes in sorted(defeitos.items()):
         print(f"  {dia}: {', '.join(classes)}", flush=True)

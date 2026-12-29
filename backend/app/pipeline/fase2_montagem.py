@@ -151,13 +151,233 @@ def remover_marcacao_postura_linhas(corpo: str) -> str:
                      if l.strip() and not _EXPEDIENTE.search(l.strip())).strip()
 
 
+# Regra do produto (Bruno, 29/12/2026): o app se atém ao conteúdo LITÚRGICO.
+# Avisos, cartazes e propaganda da Arquidiocese/paróquias não entram. Do fim do
+# folheto ficam só orações e devoções (Oração..., Ato de..., Consagração...,
+# Rosário, Via-Sacra, Novena, Ladainha); o resto do apêndice sai. Linha
+# impressa em fonte de cartaz sai de qualquer parte.
+_DEVOCAO = re.compile(
+    r"(?i)^\s*(ora[çc][ãa]o|ato\s+de|consagra[çc][ãa]o|ros[áa]rio|ter[çc]o|via[-\s]sacra|"
+    r"novena|ladainha|b[êe]n[çc][ãa]o|s[úu]plica|prece|preces|hino|salve\s+rainha|"
+    r"angelus|regina|antífona|rezemos)")
+# Texto que convida/informa (aviso), mesmo com título de devoção:
+# "Novena do Natal em Família ... procure se informar na paróquia".
+_TEXTO_DE_AVISO = re.compile(
+    r"(?i)informe-se|procure se informar|n[ãa]o perca|inscri[çc][õo]es|hor[áa]rios? das? missas?|"
+    r"local de trabalho|participe d[aoe]s?\b|adquira|à venda|pedidos:")
+
+
+# Linha de crédito/assinatura institucional solta no fim de uma parte (29/12:
+# Via-Sacra de 29/08 terminava em "Arquidiocese do Rio de Janeiro. / Música
+# Sacra. / Vicariato para a Comunicação Social. / SENHORA DA PAZ:").
+_NAO_LITURGICO = re.compile(
+    r"^(?i:arquidiocese (de s[ãa]o sebasti[ãa]o )?do rio de janeiro|m[úu]sica sacra|"
+    r"vicariato (episcopal )?para a comunica[çc][ãa]o social|"
+    r"arcebispo metropolitano( de s[ãa]o sebasti[ãa]o do rio de janeiro)?)\.?$"
+    r"|^(?:SENHORA DA PAZ|EDITORA[A-ZÁÉÍÓÚÂÊÔÃÕÇ ]{0,30}|LIVRARIA[A-ZÁÉÍÓÚÂÊÔÃÕÇ ]{0,30}):$")
+
+
+_FIM_DO_FOLHETO = ("canto_final", "bencao_final", "antifona_mariana", "leituras_semana", "aviso")
+
+
+def so_conteudo_liturgico(secoes: list) -> list:
+    from app.pipeline.secao import Sessao, eh_cartaz, eh_expediente
+    out = []
+    for s in secoes:
+        linhas = (s.corpo or "").split("\n")
+        n_orig = len(linhas)
+        if s.secao == "aviso" and _DEVOCAO.match(s.titulo or ""):
+            # oração no mesmo quadro de um aviso (23/08: Oração pelas vocações
+            # + convite da romaria): fica a oração até o "Amém."
+            j = next((i for i, l in enumerate(linhas)
+                      if eh_cartaz(l) or _TEXTO_DE_AVISO.search(l)), None)
+            if j is not None and j > 0 and re.search(
+                    r"Am[ée]m|\b(Senhor|Jesus|Deus|Pai|Maria|Santíssima)\b", "\n".join(linhas[:j])):
+                linhas = linhas[:j]
+        if s.secao == "aviso" and (not _DEVOCAO.match(s.titulo or "")
+                                   or _TEXTO_DE_AVISO.search("\n".join(linhas))):
+            continue
+        if s.secao == "aviso":
+            # oração termina no "Amém."; título em maiúsculas depois dele é
+            # outro quadro (11/11: "14º FESTA DA UNIDADE ARQUIDIOCESANA")
+            for k in range(1, len(linhas)):
+                if (re.search(r"Am[ée]m[.!]?[”\"]?\s*$", linhas[k - 1])
+                        and re.match(r"^[\dºª ]*[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{3,}(?:\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{1,}){2,}", linhas[k].strip())):
+                    linhas = linhas[:k]
+                    break
+        # Linha de cartaz só sai no FIM do folheto (avisos); no rito, nunca
+        # (29/12, revisão: "Prefácio dos Defuntos I:" numa fonte só daquela
+        # página era tomado por cartaz e sumia do subtítulo).
+        fim_folheto = s.secao in _FIM_DO_FOLHETO
+        boas = [l for l in linhas if not (fim_folheto and eh_cartaz(l))
+                and not eh_expediente(l.strip()) and not _NAO_LITURGICO.match(l.strip())]
+        if len(boas) != n_orig:
+            if s.secao == "aviso" and not any(l.strip() for l in boas):
+                continue
+            s = Sessao(secao=s.secao, titulo=s.titulo,
+                       texto=(s.texto or "").split("\n")[0] + "\n" + "\n".join(boas),
+                       corpo="\n".join(boas), inicio=s.inicio, fim=s.fim,
+                       titulo_pdf=s.titulo_pdf)
+        if s.secao == "antifona_mariana":
+            # A antífona mariana é texto fixo; o que vem depois do fim dela é
+            # mensagem/aviso colado (24/12: mensagem de Natal do Cardeal).
+            corpo = s.corpo or ""
+            m_fim = _FIM_ANTIFONA_MARIANA.search(corpo)
+            if m_fim and corpo[m_fim.end():].strip():
+                corpo = corpo[:m_fim.end()].rstrip()
+                s = Sessao(secao=s.secao, titulo=s.titulo,
+                           texto=(s.texto or "").split("\n")[0] + "\n" + corpo,
+                           corpo=corpo, inicio=s.inicio, fim=s.fim,
+                           titulo_pdf=s.titulo_pdf)
+        out.append(s)
+    return out
+
+
+_ROMANO = re.compile(r"(?i)\b(i{1,3}|iv|vi{0,3}|ix|x)\b")
+
+
+def _titulo_limpo(b) -> None:
+    """Título de bloco: sem referência vazada ("Salmo Responsorial [Sl 103") e
+    com algarismo romano em maiúscula ("Oração eucarística iii" -> "III")."""
+    t = getattr(b, "titulo", None)
+    if not isinstance(t, str):
+        return
+    t2 = re.sub(r"\s*\[[^\]]*\]?\s*$", "", t).strip() or t
+    t2 = _ROMANO.sub(lambda m: m.group(1).upper() if m.group(1).lower() != "i" or
+                     re.search(r"(?i)(eucar[íi]stica|pref[áa]cio|domingo|natal|advento|quaresma|p[áa]scoa)\b[^,]*\bi\b", t2)
+                     else m.group(1), t2)
+    if t2 != t:
+        b.titulo = t2
+
+
+def _turnos_sem_rubrica(b) -> None:
+    """Rubrica de concelebração "CP. ou CC." não é fala (29/12: turno "ou" e
+    "...toda graça. CP ou" em 31/05 e 06/12)."""
+    turnos = getattr(b, "turnos", None)
+    if not turnos:
+        return
+    novos = []
+    for t in turnos:
+        tx = getattr(t, "texto", "") or ""
+        tx2 = re.sub(r"\s*\b(?:CP|CC)\.?\s+ou(?:\s+(?:CP|CC)\.?)?\s*$", "", tx).strip()
+        # Resposta do povo com texto de outra coisa colado (06/12, folheto de
+        # São Paulo: "Amém. 4 Há uma palavra que atravessa..." = artigo da
+        # página seguinte, 4 mil caracteres): fica só a resposta.
+        m_r = re.match(r"^(Amém\.|Graças a Deus\.|Ele está no meio de nós\.|Glória a vós, Senhor\.)"
+                       r"\s+(?:\d{1,3}\s+)?[A-ZÁÉÍÓÚ]", tx2)
+        if getattr(t, "falante", "") == "T" and m_r and len(tx2) > 200:
+            tx2 = m_r.group(1)
+        if re.fullmatch(r"(?i)ou\.?", tx2 or ""):
+            continue
+        if tx2 != tx:
+            t.texto = tx2
+        novos.append(t)
+    if len(novos) != len(turnos):
+        b.turnos = novos
+
+
+_ABREV_FIM = re.compile(r"\b(Fr|Pe|D|Ir|Mons|Dom|Frei|Pr|O)\.?\s*$")
+_NAO_E_NOME = {"amém", "aleluia", "senhor", "deus", "cristo", "jesus", "maria", "bis"}
+
+
+def _credito_quebrado(missa) -> None:
+    """Crédito de canto da capa quebrado em 2 linhas ("Final: Fr." / "Luiz
+    Turra."; "Tempesta, O." / "Cist."): o resto do nome não pode ficar dentro
+    de um canto (22/11: "...a tua lei. Luiz Turra."; 13/09: "...o Reino Cist.")."""
+    cred = getattr(missa, "creditos_cantos", None)
+    if not cred:
+        return
+    for campo in ("entrada", "ofertas", "comunhao", "final"):
+        v = getattr(cred, campo, None)
+        if not isinstance(v, str) or not _ABREV_FIM.search(v):
+            continue
+        pad = (re.compile(r"(?<=\w)\s+(Cist|Carm|Praem|Cap|Cist\.?)\.\s*$") if re.search(r"\bO\.\s*$", v)
+               else re.compile(r"(?<=[.!?])\s+([A-ZÁÉÍÓÚ][a-zà-ÿ]+(?:\s+[A-ZÁÉÍÓÚ][a-zà-ÿ]+){1,3})\.\s*$"))
+        achou = False
+        for b in missa.blocos:
+            if getattr(b, "tipo", "") != "canto" or achou:
+                continue
+            ref = getattr(b, "refrao", None) or []
+            est = getattr(b, "estrofes", None) or []
+            alvos = [(ref, i) for i in range(len(ref))] + [(e, i) for e in est for i in range(len(e))]
+            for lst, i in alvos:
+                if not isinstance(lst[i], str):
+                    continue
+                m = pad.search(lst[i])
+                if m and not ({w.lower() for w in m.group(1).split()} & _NAO_E_NOME):
+                    lst[i] = lst[i][:m.start()].rstrip()
+                    setattr(cred, campo, v.rstrip() + ("" if v.rstrip().endswith(".") and len(m.group(1)) <= 5 else " ") + m.group(1) + ".")
+                    achou = True
+                    break
+
+
+def _tirar_continuacao_de_credito(texto_limpo: str, pdf_bytes: bytes):
+    """Linha de créditos dos cantos quebrada no PDF ("...Final: Fr." / "Luiz
+    Turra."; "...Tempesta, O." / "Cist. e Maestro Marcos Paulo Mendes."): a
+    extração põe a 2ª linha dentro do primeiro canto. Acha a continuação pela
+    ORDEM do PDF e a tira do texto (29/12, 22/11 e 13/09)."""
+    try:
+        import fitz
+        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+            bruto = "\n".join(p.get_text() for p in doc)
+    except Exception:
+        return texto_limpo, None
+    linhas = [l.strip() for l in bruto.split("\n")]
+    for i, l in enumerate(linhas[:300]):
+        if re.match(r"^(?:Missa:\s*)?(?:Entrada|Cantos?)\b[^:]{0,40}:", l) and _ABREV_FIM.search(l):
+            prox = next((x for x in linhas[i + 1:i + 4] if x), "")
+            if (prox and len(prox) <= 80 and prox.endswith(".") and not re.match(r"^\d", prox)
+                    and prox.lower() != "ritos iniciais" and prox in texto_limpo):
+                k = texto_limpo.find(prox)
+                novo = (texto_limpo[:k].rstrip(" ") + " " + texto_limpo[k + len(prox):].lstrip(" ")).replace("  ", " ")
+                return novo, prox
+            break
+    return texto_limpo, None
+
+
+def _pal(t: str) -> list[str]:
+    return re.findall(r"[0-9a-zà-ÿ]+", (t or "").lower())
+
+
+def _sem_eco_do_titulo(b) -> None:
+    """Título impresso em 2 linhas: a 2ª linha não pode reaparecer no começo do
+    subtítulo nem do texto (29/12: "PATRONO" no começo da Oração ao Patrono;
+    subtítulo "DA ÁGUA (MR, p. 1224)" em "Bênção e Aspersão da Água";
+    "Diversas Circunstâncias IV Jesus que passa..." sob "...Circunstâncias IV")."""
+    tit = _pal(getattr(b, "titulo", "") or "")
+    if not tit:
+        return
+    sub = getattr(b, "subtitulo", None)
+    if isinstance(sub, str) and sub.strip():
+        ws = sub.split()
+        # maior sobreposição: fim do título == começo do subtítulo
+        for k in range(min(len(ws), len(tit)), 0, -1):
+            if _pal(" ".join(ws[:k])) == tit[-len(_pal(" ".join(ws[:k]))):] and _pal(" ".join(ws[:k])):
+                resto = " ".join(ws[k:]).strip(" -–—,;:")
+                b.subtitulo = (resto[:1].upper() + resto[1:]) if resto else None
+                break
+    txt = getattr(b, "texto", None)
+    if isinstance(txt, str) and txt.strip():
+        prim, _, resto = txt.partition("\n")
+        pw = _pal(prim)
+        if (1 <= len(pw) <= 5 and resto.strip() and set(pw) <= set(tit)
+                and (prim.strip().isupper() or all(w[:1].isupper() for w in prim.split() if len(w) > 3))):
+            b.texto = resto.lstrip()
+
+
+_FIM_ANTIFONA_MARIANA = re.compile(
+    r"(?is)(com seu Ave!?|ora pro nobis Deum[.,]?\s*all?eluia\.?|"
+    r"rogai a Deus por n[óo]s,?\s*aleluia[.!]?|sempre Virgem Maria[.!]?|"
+    r"a Cristo (?:implora|exora|rogai)[.!]?|pro nobis Christum exora\.?)")
+
+
 # Número de versículo colado ao texto. A letra de meio-versículo ("16b",
 # "10ab", "6a A mulher") só conta se depois vier MAIÚSCULA, aspas ou espaço;
 # senão a letra é da palavra ("21convencido", "11assim", "13aguardando").
 _NUM_VERSICULO = re.compile(
-    r"(?:(?<=\s)|(?<=^)|(?<=[:;\[“\"‘«(]))"
-    r"(\d{1,3}(?:[a-d]{1,2}(?=[\sA-ZÁÉÍÓÚÂÊÔÃÕÇ“\"‘«])|"
-    r"(?=[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç“\"‘«])))")
+    r"(?:(?<=\s)|(?<=^)|(?<=[:;\[\]“”\"‘«(]))"
+    r"(\d{1,3}(?:[a-d]{1,2}(?=[\sA-ZÀÁÉÍÓÚÂÊÔÃÕÇ“\"‘«])|"
+    r"(?=[A-Za-zÀÁÉÍÓÚÂÊÔÃÕÇàáéíóúâêôãõç“\"‘«])))")
 _CONCLUSAO = re.compile(
     r"[–-]?\s*(Palavra do Senhor\.|Palavra da Salva[çc][ãa]o\.)\s*$")
 
@@ -199,6 +419,14 @@ def _partes_da_leitura(corpo: str, referencia: str = ""):
         m0 = re.match(r"^(Leitura\b[^.]{5,110}\.)\s+(\S.*)$", linhas[0])
         if m0:
             linhas[0:1] = [m0.group(1).rstrip("."), m0.group(2)]
+    # Mudança de capítulo no meio da leitura: "colheita!” 10,1Jesus chamou" ->
+    # versículo 1 (29/12: o "10,1" ficava dentro do texto do versículo 38).
+    linhas = [re.sub(r"(?<![\w,.])\d{1,3},(\d{1,3}[a-d]?)\s?(?=[A-ZÀ-Ú“\"‘«])", r"\1", l)
+              for l in linhas]
+    # Artigo "o" colado no número do versículo virou ordinal na limpeza:
+    # "41o Filho do Homem" (folheto) -> "41º Filho" -> versículo 41 + "o Filho".
+    linhas = [re.sub(r"(?<![\w,.])(\d{1,3})º(?=\s+[A-ZÀ-Ú][a-zà-ú])", r"\1o ", l)
+              for l in linhas]
     # letra do versículo colada em palavra minúscula: "31bse Deus" -> "31b se Deus"
     linhas = [re.sub(r"(?<![\w,])(\d{1,3}[b-d])(?=(se|seu|sua|sobre)\b)",
                      r"\1 ", l) for l in linhas]
@@ -253,6 +481,19 @@ def _partes_da_leitura(corpo: str, referencia: str = ""):
         resto = resto.replace(l, "", 1)
     resto = re.sub(r"(?:^|\s)[PTLD]\.\s*$", "", resto.strip()).strip()
     resto = re.sub(r"^[PTLD]\.\s*", "", resto).strip()
+    # Letra depois do número SEM confirmação da referência é palavra do texto,
+    # não meio-versículo (29/12, conferência palavra por palavra): Lc 1,27
+    # "27a uma virgem" = versículo 27 + "a uma virgem"; At 2,10 "10da Frígia" =
+    # 10 + "da Frígia". Só fica "27a" quando a referência traz "27a".
+    _conf = {x.lower() for x in re.findall(r"(?<!\d)(\d{1,3}[a-d]{1,2})(?![\w])", referencia or "")}
+    if referencia:
+        for v in versiculos:
+            num = str(v["numero"])
+            m_l = re.fullmatch(r"(\d{1,3})([a-d]{1,2})", num)
+            if m_l and num.lower() not in _conf and (
+                    v["texto"][:1].islower() or m_l.group(2) in ("da", "de", "do")):
+                v["numero"] = int(m_l.group(1))
+                v["texto"] = m_l.group(2) + " " + v["texto"]
     for v in versiculos:
         v["texto"] = re.sub(r"\s+[PTLD]\.$", "", v["texto"]).strip()
     if versiculos and resto:
@@ -508,14 +749,38 @@ def _descricao_do_pdf(texto_limpo: str, blocos: list[dict]) -> str | None:
        ("Neste terceiro domingo do Advento ... iniciemos esta celebração.");
     2) outros folhetos: fala do animador na Saudação ("(ou Anim.) Irmãos...").
     O texto é sempre o do PDF."""
+    from app.pipeline.secao import eh_expediente as _eh_exp, eh_cartaz as _eh_cartaz
+    from app.pipeline.secao import estilo_da_linha as _estilo
+
+    def _mesmo_estilo(x, y) -> bool:
+        return bool(x and y and x[0] == y[0] and abs(x[1] - y[1]) <= 1)
+
+    def _titulo_de_capa(t: str) -> bool:
+        ws = [w for w in re.findall(r"[A-Za-zÀ-ÿ]+", t) if len(w) > 3]
+        return bool(ws) and sum(w[0].isupper() for w in ws) / len(ws) > 0.6
     linhas = [l.strip() for l in texto_limpo.split("\n")]
     fim = next((i for i, l in enumerate(linhas)
                 if l.lower() in ("ritos iniciais",)), min(len(linhas), 40))
     pula = re.compile(r"^(Produção|Folheto|Vicariato|Versão|Ano [ABC]\b|-$)", re.I)
     partes: list[str] = []
-    for l in linhas[:fim]:
+    for k, l in enumerate(linhas[:fim]):
         if not partes:
             if len(l) >= 80 and not pula.match(l) and ":" not in l[:40]:
+                # O parágrafo começa ANTES da 1ª linha longa (29/12: resumos de
+                # 31/05, 28/06, 12/10, 22/11 e 01/01 começavam no meio da frase).
+                ini = k
+                while ini > 0:
+                    a_ = linhas[ini - 1]
+                    if (not a_ or pula.match(a_) or a_.isupper() or re.match(r"^\d+\.\s", a_)
+                            or not re.search(r"[a-zà-ú]", a_) or _eh_exp(a_)
+                            or _eh_cartaz(a_)
+                            or not _mesmo_estilo(_estilo(a_), _estilo(l))
+                            or re.search(r"[.!?]\s*$", a_)
+                            or (":" in a_[:40] and not re.match(r"^[PT]\.\s*\(ou Anim", a_))):
+                        break
+                    ini -= 1
+                for l0 in linhas[ini:k]:
+                    partes.append(re.sub(r"^[PT]\.\s*\(ou Anim\.\)\s*", "", l0))
                 partes.append(l)
             continue
         if not l or pula.match(l) or ":" in l[:40] or re.match(r"^\d+\.\s", l):
@@ -960,7 +1225,10 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     # (nunca as do folheto anterior).
     from app.pipeline.conferencia_pdf import definir_letras_do_folheto
     definir_letras_do_folheto(texto_bruto)
+    from app.pipeline.secao import definir_linhas_de_cartaz
+    definir_linhas_de_cartaz(pdf_bytes)
     texto_limpo = limpar(texto_bruto)
+    texto_limpo, _cont_credito = _tirar_continuacao_de_credito(texto_limpo, pdf_bytes)
     texto_limpo, reg_raspar = etapa_raspar(texto_limpo, pdf_bytes, ref_pdf, limpar)
     # Ênclise quebrada na linha com hífen repetido: "saciar-" + "-nos",
     # "Alegrai-" + "-vos" -> "saciar-nos", "Alegrai-vos".
@@ -979,6 +1247,7 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
     if reg_orto["correcoes"]:
         secoes, reg_hier = etapa_hierarquizar(texto_limpo, extras_titulos,
                                               dividir_em_secoes)
+    secoes = so_conteudo_liturgico(secoes)
     secao_por_id = {s.secao: s for s in secoes}
     corpo_partes = linhas_de_conteudo("\n".join(s.corpo or "" for s in secoes))
 
@@ -1236,6 +1505,18 @@ def montar_fase2(pdf_bytes: bytes, data: str) -> dict:
         _v = getattr(missa_pydantic, _campo, None)
         if isinstance(_v, str):
             setattr(missa_pydantic, _campo, _limpar(_v))
+    for _b in missa_pydantic.blocos:
+        _sem_eco_do_titulo(_b)
+        _titulo_limpo(_b)
+        _turnos_sem_rubrica(_b)
+    if _cont_credito:
+        _cred = missa_pydantic.creditos_cantos
+        if _cred is not None:
+            for _campo in ("final", "comunhao", "ofertas", "entrada"):
+                _v = getattr(_cred, _campo, None)
+                if isinstance(_v, str) and _ABREV_FIM.search(_v):
+                    setattr(_cred, _campo, _v.rstrip() + ("" if _v.rstrip().endswith("O.") else " ") + _cont_credito)
+                    break
     from app.pipeline.conferencia_pdf import limpar_referencia as _lref
     for _b in missa_pydantic.blocos:
         if isinstance(getattr(_b, "referencia", None), str):

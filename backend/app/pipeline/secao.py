@@ -287,14 +287,26 @@ def _separar_avisos(secoes: list, linhas: list[str]) -> list:
         # partes numeradas que aparecem ("1. Acolhida", "3. Bênção Final") são
         # do apêndice, não do rito: entram no apêndice como linhas.
         absorver = em_apendice and s.secao not in ("leituras_semana", "antifona_mariana")
-        if not absorver and s.secao in ("leituras_semana", "antifona_mariana"):
-            novas.append(s)
-            atual = None
-            continue
         ini_corpo = s.fim - len(s.corpo.split("\n")) if s.corpo else s.fim
+        so_cartaz = not absorver and s.secao in ("leituras_semana", "antifona_mariana")
+        if so_cartaz:
+            # Leituras da Semana e Antífona Mariana: o quadro de aviso que vem
+            # colado depois delas (fonte de cartaz) sai para os avisos (29/12:
+            # "Nosso Natal será diferente!" dentro da Antífona Mariana).
+            corte_c = next((i for i in range(max(s.inicio + 1, ini_corpo), s.fim)
+                            if _cartaz_aqui(linhas, i, s.fim)), None)
+            if corte_c is None:
+                novas.append(s)
+                atual = None
+                continue
         corte = s.inicio if absorver else None
         for i in range(max(s.inicio + 2, ini_corpo + 1), s.fim if corte is None else 0):
-            if eh_expediente(linhas[i]) or _titulo_de_aviso(linhas[i]):
+            if so_cartaz:
+                if _cartaz_aqui(linhas, i, s.fim):
+                    corte = i
+                    break
+                continue
+            if eh_expediente(linhas[i]) or _titulo_de_aviso(linhas[i]) or _cartaz_aqui(linhas, i, s.fim):
                 corte = i
                 break
             if _LINHA_DE_AVISO.search(linhas[i]):
@@ -828,6 +840,86 @@ def ancorar_blocos(texto_limpo: str, blocos: list[dict]) -> list[dict]:
             corrigido["referencia"] = ref if ref else ""
         out.append(corrigido)
     return out
+
+
+# Linhas de CARTAZ/aviso deste folheto (definidas no começo de cada montagem):
+# impressas numa família de fonte que o rito não usa. 29/12/2026, conferência
+# palavra por palavra: "Clube Vocacional / Rapazes de 10 a 16 anos" (OrandaBT,
+# Swiss721) entrava na última estrofe do Canto Final em 14 missas.
+_LINHAS_CARTAZ: set[str] = set()
+_ESTILO_LINHA: dict[str, tuple] = {}
+
+
+def _chave_linha(t: str) -> str:
+    return re.sub(r"[^0-9a-zà-ÿ]", "", (t or "").lower())[:40]
+
+
+def definir_linhas_de_cartaz(pdf_bytes: bytes | None) -> set[str]:
+    """Família de fonte do rito = as usadas nas páginas 2 até 3/4 do folheto
+    (sem a capa). Linha cuja fonte é de outra família é de cartaz/aviso."""
+    global _LINHAS_CARTAZ
+    _LINHAS_CARTAZ = set()
+    _ESTILO_LINHA.clear()
+    if not pdf_bytes:
+        return _LINHAS_CARTAZ
+    try:
+        import fitz
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    except Exception:
+        return _LINHAS_CARTAZ
+    paginas = []
+    for pagina in doc:
+        lns = []
+        for bloco in pagina.get_text("dict").get("blocks", []):
+            for ln in bloco.get("lines", []):
+                spans = [sp for sp in ln.get("spans", []) if sp["text"].strip()]
+                if not spans:
+                    continue
+                sp_m = max(spans, key=lambda sp: len(sp["text"]))
+                fam = re.split(r"[-,]", sp_m["font"])[0]
+                txt = "".join(sp["text"] for sp in spans)
+                _ESTILO_LINHA.setdefault(_chave_linha(txt), (sp_m["font"], round(sp_m["size"])))
+                lns.append((txt, fam))
+        paginas.append(lns)
+    doc.close()
+    n = len(paginas)
+    if n < 4:
+        return _LINHAS_CARTAZ
+    do_rito = {fam for pg in paginas[1:max(2, (3 * n) // 4)] for _t, fam in pg}
+    for pg in paginas:
+        for t, fam in pg:
+            k = _chave_linha(t)
+            if fam not in do_rito and len(k) >= 3:
+                _LINHAS_CARTAZ.add(k)
+    # linha igual a uma linha do rito nunca é de cartaz
+    do_rito_txt = {_chave_linha(t) for pg in paginas[1:max(2, (3 * n) // 4)] for t, f in pg
+                   if f in do_rito}
+    _LINHAS_CARTAZ -= do_rito_txt
+    return _LINHAS_CARTAZ
+
+
+def estilo_da_linha(linha: str) -> tuple | None:
+    """(fonte, tamanho) com que a linha foi impressa, se conhecida."""
+    k = _chave_linha(linha)
+    if k in _ESTILO_LINHA:
+        return _ESTILO_LINHA[k]
+    # linha juntada na extração: vale o estilo da linha do PDF que a começa
+    melhor = None
+    for kk, st in _ESTILO_LINHA.items():
+        if len(kk) >= 15 and k.startswith(kk) and (melhor is None or len(kk) > len(melhor[0])):
+            melhor = (kk, st)
+    return melhor[1] if melhor else None
+
+
+def _cartaz_aqui(linhas: list[str], i: int, fim: int) -> bool:
+    """Começo de quadro de cartaz no FIM do folheto (só é chamado nas partes
+    finais: Canto Final, Bênção, Antífona Mariana, Leituras da Semana)."""
+    return eh_cartaz(linhas[i])
+
+
+def eh_cartaz(linha: str) -> bool:
+    k = _chave_linha(linha)
+    return len(k) >= 3 and k in _LINHAS_CARTAZ
 
 
 def titulos_pela_tipografia(pdf_bytes: bytes) -> set[str]:

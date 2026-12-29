@@ -19,7 +19,13 @@ def limpar(texto: str) -> str:
     # quando o caractere antes do "-" é LETRA. Se for dígito, o "-" é hífen de
     # intervalo de citação bíblica ("Ct 3,1-\n4a") e NÃO pode ser removido —
     # senão vira referência errada ("Ct 3,14a").
-    texto = re.sub(r"(\w*[^\W\d])-\s*\n\s*(\w+)", r"\1\2", texto)
+    # Hífen de fim de linha: junta a palavra ("pala-\nvra" -> "palavra"), mas
+    # nome composto com a 2ª parte em maiúscula mantém o hífen ("Dung-\nLac"
+    # -> "Dung-Lac", 29/12).
+    texto = re.sub(r"(\w*[^\W\d])-\s*\n\s*(\w+)",
+                   lambda m: (m.group(1) + "-" + m.group(2)) if m.group(2)[:1].isupper()
+                   and m.group(1)[:1].isupper() and not m.group(1).isupper()
+                   and not m.group(2).isupper() else m.group(1) + m.group(2), texto)
     # Intervalo numérico quebrado na linha ("3,1-\n4a"): remove só a quebra,
     # PRESERVANDO o hífen do intervalo -> "3,1-4a".
     texto = re.sub(r"(\d-)\s*\n\s*(\d)", r"\1\2", texto)
@@ -45,8 +51,17 @@ def limpar(texto: str) -> str:
     # "/dia" das Leituras da Semana ("1o/6a-FEIRA" -> "1º/6ª-FEIRA", 27/12/2026)
     # ("1a Carta", "2a-FEIRA", "10o Domingo"). Seguido de minúscula é a letra
     # do versículo ("27a uma virgem", "3a ponto de desejar") e fica como está.
-    texto = re.sub(r"(?<![\d.,\-])(\d+)o(?=[ \t]+[A-ZÀ-Ú]|-|/\d|$)", r"\1º", texto, flags=re.M)
-    texto = re.sub(r"(?<![\d.,\-])(\d+)a(?=[ \t]+[A-ZÀ-Ú]|-|/\d|$)", r"\1ª", texto, flags=re.M)
+    # Só antes de palavra que pede ordinal: "41o Filho do Homem" (Mt 13,41,
+    # artigo colado no número do versículo) NÃO vira "41º" (29/12/2026).
+    texto = re.sub(r"(?<![\d.,\-])(\d+)o(?=[ \t]+(?:Domingo|DOMINGO|Dia\b|DIA\b|Semana|SEMANA|"
+                   r"Peregrina|PEREGRINA|Anivers|ANIVERS|Congresso|Encontro|Ano\b|ANO\b|Festa|"
+                   r"Mist[ée]rio|MIST[ÉE]RIO|Centen|Jubileu|JUBILEU|S[áa]bado|S[ÁA]BADO|Lugar|"
+                   r"Mandamento|Prefácio|Prefacio|Volume|Concílio|Congresso|Sínodo|Plano|PLANO|Centenário|Mês)|-|/\d|$)",
+                   r"\1º", texto, flags=re.M)
+    texto = re.sub(r"(?<![\d.,\-])(\d+)a(?=[ \t]+(?:Carta|CARTA|Leitura|LEITURA|FEIRA|Feira|"
+                   r"Semana|SEMANA|Peregrina|PEREGRINA|Romaria|ROMARIA|Edi[çc][ãa]o|Assembleia|"
+                   r"Sess[ãa]o|Jornada|JORNADA|Esta[çc][ãa]o|ESTA[ÇC][ÃA]O|Caminhada|Missa|MISSA)|-|/\d|$)",
+                   r"\1ª", texto, flags=re.M)
     # A extração às vezes mis-codifica a LETRA do versículo como ordinal
     # ("Jo 15,26b.27ª" no lugar de "27a"). Reverte SÓ dígito+ª/º seguido de
     # pontuação/fim — não toca ordinais reais ("1ª Leitura", "10º Domingo",

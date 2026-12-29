@@ -45,7 +45,6 @@ export const ReadingScreen = ({ onBack, onFinish, onRestricted, onFeedback, miss
   const [missaCategoria, setMissaCategoria] = useState<string | null>(null)
   const [missaObservacoes, setMissaObservacoes] = useState<string | null>(null)
   const [missaDescricao, setMissaDescricao] = useState<string | null>(null)
-  const [descricaoExpandida, setDescricaoExpandida] = useState(false)
   const [missaCor, setMissaCor] = useState<string | null>(null)
   const [missaCreditos, setMissaCreditos] = useState<Record<string, string | null> | null>(null)
   const [currentIndex, setCurrentIndex] = useState(0)
@@ -436,30 +435,15 @@ export const ReadingScreen = ({ onBack, onFinish, onRestricted, onFeedback, miss
         </div>
       )}
 
-      {/* Apresentação do dia (texto introdutório) — sempre no topo da tripa. */}
+      {/* Apresentação do dia (texto introdutório) — sempre no topo da tripa e
+          SEMPRE inteira, sem botão de expandir dentro da missa (Bruno,
+          29/12/2026; o recorte fica só na home). */}
       {missaDescricao && (
         <div className="ds-container pt-2">
           <div className="ds-card-subtle">
-            <p
-              className="ds-body-sm font-serif italic text-brand-slate dark:text-gray-300 whitespace-pre-line"
-              style={!descricaoExpandida ? {
-                overflow: 'hidden',
-                display: '-webkit-box',
-                WebkitBoxOrient: 'vertical',
-                WebkitLineClamp: 3,
-                textOverflow: 'ellipsis',
-              } : {}}
-            >
+            <p className="ds-body-sm font-serif italic text-brand-slate dark:text-gray-300 whitespace-pre-line">
               {missaDescricao}
             </p>
-            {missaDescricao.length > 120 && (
-              <button
-                onClick={() => setDescricaoExpandida(!descricaoExpandida)}
-                className="ds-caption font-bold text-brand-gold mt-1 hover:opacity-80 active:scale-95 transition-transform"
-              >
-                {descricaoExpandida ? '↑ Ver menos' : '↓ Ver mais'}
-              </button>
-            )}
           </div>
         </div>
       )}

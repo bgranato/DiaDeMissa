@@ -748,12 +748,17 @@ def conferir_missas_publicadas(db, hoje: date, dias: int = 14,
         return {"erro": ["conferencia_falhou"]}
 
 
-def varrer_todas_publicadas(db, hoje: date, alertar: bool = True) -> dict:
+def varrer_todas_publicadas(db, hoje: date, alertar: bool = True,
+                            extras: dict | None = None) -> dict:
     """Detectores de defeito em TODAS as missas no ar, passadas e futuras (28/12:
     a conferência diária só olhava hoje..+14 dias, e defeito em missa passada
     ficava no ar sem ninguém saber). Um único e-mail por dia, só ao admin."""
     achados = conferir_missas_publicadas(db, date(2000, 1, 1), dias=365 * 60,
                                          alertar=False)
+    # leitura bíblica diferente do PDF (garantir_missas) entra no mesmo aviso
+    for dia, difs in (extras or {}).items():
+        achados = dict(achados)
+        achados[dia] = list(achados.get(dia, [])) + ["leitura_diferente_do_pdf"]
     if achados and alertar:
         try:
             from app.services.alerta_folheto_faltando import _destinatarios, _diretorio_dados
